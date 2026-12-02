@@ -41,7 +41,8 @@
     }
   },
   "bin": {
-    "netriskscan": "dist/cli.js"
+    "netriskscan": "dist/cli.js",
+    "netriskscan-cli": "dist/cli.js"
   },
   "files": [
     "dist",

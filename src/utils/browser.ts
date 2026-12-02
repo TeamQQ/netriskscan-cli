@@ -19,6 +19,14 @@ export function isInteractive(machineOutput?: boolean): boolean {
   );
 }
 
+export function canAuthorizeInBrowser(): boolean {
+  if (!isInteractive()) return false;
+  if (process.env.SSH_CONNECTION || process.env.SSH_TTY) return false;
+  return (
+    process.platform !== "linux" || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)
+  );
+}
+
 export async function openBrowser(page: keyof typeof WEB_PAGES): Promise<boolean> {
   return launch(WEB_PAGES[page]);
 }

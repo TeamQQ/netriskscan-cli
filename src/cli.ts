@@ -6,7 +6,7 @@ import { Command, CommanderError } from "commander";
 import { registerCheckCommand } from "./commands/check.js";
 import { registerUsageCommand } from "./commands/usage.js";
 import { registerBatchCommand } from "./commands/batch.js";
-import { registerAuthCommand } from "./commands/auth.js";
+import { registerAuthCommand, registerConfigCommand } from "./commands/auth.js";
 import { registerBillingCommands } from "./commands/billing.js";
 import { ExitCode } from "./utils/exitCode.js";
 
@@ -16,6 +16,11 @@ const pkg = JSON.parse(readFileSync(join(__dirname, "..", "package.json"), "utf8
 };
 
 const program = new Command();
+program.exitOverride();
+program.configureOutput({
+  // The parser can echo arbitrary user input in diagnostics.
+  outputError: (_message, write) => write("Invalid command arguments. Run netriskscan --help.\n"),
+});
 
 program
   .name("netriskscan")
@@ -32,14 +37,14 @@ Examples:
   $ netriskscan quota
   $ netriskscan batch ips.txt --jsonl
   $ netriskscan auth status
-  $ netriskscan auth key
+  $ netriskscan config set api-key --stdin
+  $ netriskscan config get api-key
   $ netriskscan upgrade
 
-Developer API requires a valid API Key. Credentials are resolved from
---api-key, NETRISKSCAN_API_KEY, then the OS credential store.
-Without a key—or if a saved key becomes invalid, expired, or revoked—an
-interactive command automatically opens Google sign-in in your browser, saves
-the new API key in the OS credential store, and resumes the original query.
+Developer API credentials are selected in this order: --api-key,
+NETRISKSCAN_API_KEY, then the local credential. With no credential, a desktop
+terminal can open Google sign-in, save a new key and resume the query. Use
+--no-login to disable browser sign-in. A rejected key must be replaced explicitly.
 
 Environment variables:
   NETRISKSCAN_API_KEY      Supply a Developer API key from a secret manager in CI.
@@ -56,9 +61,8 @@ registerCheckCommand(program);
 registerUsageCommand(program);
 registerBatchCommand(program);
 registerAuthCommand(program);
+registerConfigCommand(program);
 registerBillingCommands(program);
-
-program.exitOverride();
 
 try {
   await program.parseAsync(process.argv);
@@ -70,7 +74,7 @@ try {
       process.exitCode = ExitCode.InvalidArgument;
     }
   } else {
-    process.stderr.write(`Unexpected error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write("Unexpected CLI error.\n");
     process.exitCode = ExitCode.GeneralError;
   }
 }

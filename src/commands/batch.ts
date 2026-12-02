@@ -12,7 +12,6 @@ import { CliError, commandFailure, reportFailure } from "../output/errors.js";
 import { warnAboutQuota } from "../utils/quotaWarnings.js";
 import {
   isOfficialApi,
-  offerQuotaUpgrade,
   quotaFailure,
   requireSession,
   runCommand,
@@ -46,7 +45,8 @@ export function registerBatchCommand(program: Command): void {
   program
     .command("batch <file>")
     .description("Check multiple IP addresses (client-side batch over GET /v1/ip-risk/{ip})")
-    .option("--api-key <key>", "Developer API key (overrides the environment and OS store)")
+    .option("--api-key <key>", "Developer API key for this command")
+    .option("--no-login", "Disable automatic Google login")
     .option("--base-url <url>", "Override the API base URL (advanced)")
     .option(
       "--concurrency <n>",
@@ -136,9 +136,7 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
       };
     }
     try {
-      const { data, meta } = await session.request((client) => client.checkIp(ip), {
-        resumeMessage: "Resuming batch lookup...",
-      });
+      const { data, meta } = await session.client.checkIp(ip);
       if (
         meta.quota.remaining !== undefined &&
         (strongestQuota?.remaining === undefined || meta.quota.remaining < strongestQuota.remaining)
@@ -178,7 +176,6 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
   }
 
   process.exitCode = computeBatchExitCode(results);
-  if (failure && file !== "-") await offerQuotaUpgrade(failure.info.code, options);
 }
 
 function computeBatchExitCode(results: readonly BatchItemResult[]): ExitCodeValue {

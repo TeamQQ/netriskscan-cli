@@ -21,6 +21,7 @@ import { mockResponse } from "./helpers.js";
 vi.mock("../src/utils/browser.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/browser.js")>()),
   isInteractive: vi.fn((json?: boolean) => !json),
+  canAuthorizeInBrowser: vi.fn(() => true),
   openAuthorizationBrowser: vi.fn(),
 }));
 vi.mock("../src/utils/installation.js", async (importOriginal) => ({
@@ -54,9 +55,12 @@ beforeEach(() => {
   vi.stubEnv("NETRISKSCAN_API_KEY", undefined);
   vi.stubEnv("NETRISKSCAN_BASE_URL", undefined);
   vi.mocked(openAuthorizationBrowser).mockResolvedValue(true);
-  vi.mocked(credentials.read).mockImplementation(async () => savedKey);
+  vi.mocked(credentials.read).mockImplementation(async () =>
+    savedKey ? { key: savedKey, storage: "os_credential_store" } : null,
+  );
   vi.mocked(credentials.save).mockImplementation(async (value) => {
     savedKey = value;
+    return "os_credential_store";
   });
   vi.mocked(credentials.remove).mockImplementation(async () => {
     const had = savedKey !== null;
@@ -66,6 +70,7 @@ beforeEach(() => {
   vi.mocked(authorizationStorage.read).mockImplementation(async () => pending);
   vi.mocked(authorizationStorage.save).mockImplementation(async (value) => {
     pending = Array.from(value);
+    return "os_credential_store";
   });
   vi.mocked(authorizationStorage.remove).mockImplementation(async () => {
     pending = null;
@@ -74,6 +79,7 @@ beforeEach(() => {
   vi.mocked(temporaryAccess.read).mockImplementation(async () => storedAccess);
   vi.mocked(temporaryAccess.save).mockImplementation(async (access) => {
     storedAccess = access;
+    return "os_credential_store";
   });
   process.exitCode = undefined;
 });
@@ -124,9 +130,13 @@ function api(options: FixtureOptions = {}) {
     if (route.startsWith("/v1/ip-risk/")) {
       riskHeaders.push(new Headers(init.headers).get("authorization"));
       if (options.firstRiskError && (riskHeaders.length === 1 || options.repeatRiskError)) {
-        return mockResponse(options.riskStatus ?? 401, {
-          error: { code: options.firstRiskError, message: "Access refused." },
-        }, options.riskKeyExpired ? { "X-NetRiskScan-Key-Expired": "true" } : undefined);
+        return mockResponse(
+          options.riskStatus ?? 401,
+          {
+            error: { code: options.firstRiskError, message: "Access refused." },
+          },
+          options.riskKeyExpired ? { "X-NetRiskScan-Key-Expired": "true" } : undefined,
+        );
       }
       return mockResponse(200, risk);
     }
@@ -164,20 +174,35 @@ function api(options: FixtureOptions = {}) {
     expect(body.authorizationCode).toBe(code);
     if (route.endsWith("/exchange")) {
       exchangeBodies.push(String(init.body));
-      if (!options.storeUnavailable) expect(Buffer.from(pending ?? []).toString("utf8")).toContain(code);
+      if (!options.storeUnavailable)
+        expect(Buffer.from(pending ?? []).toString("utf8")).toContain(code);
       if (options.badCode || options.badProof) {
         return mockResponse(401, { error: { code: "invalid_transaction_proof", message: code } });
       }
       if (codeUsed) return mockResponse(409, { error: { code: "authorization_code_used" } });
       codeUsed = true;
-      if (options.exchangeError) return mockResponse(403, { error: { code: options.exchangeError } });
-      if (options.temporaryAccess) return mockResponse(200, {
-        status: "access_token", accountEmail: "fixture@example.com", keyId,
-        encryptedApiKey: null, encryption: null, expiresAt, accessToken, accessTokenExpiresAt: expiresAt,
-      });
-      if (options.existing) return mockResponse(200, {
-        status: "existing", accountEmail: "fixture@example.com", keyId, encryptedApiKey: null, encryption: null, expiresAt,
-      });
+      if (options.exchangeError)
+        return mockResponse(403, { error: { code: options.exchangeError } });
+      if (options.temporaryAccess)
+        return mockResponse(200, {
+          status: "access_token",
+          accountEmail: "fixture@example.com",
+          keyId,
+          encryptedApiKey: null,
+          encryption: null,
+          expiresAt,
+          accessToken,
+          accessTokenExpiresAt: expiresAt,
+        });
+      if (options.existing)
+        return mockResponse(200, {
+          status: "existing",
+          accountEmail: "fixture@example.com",
+          keyId,
+          encryptedApiKey: null,
+          encryption: null,
+          expiresAt,
+        });
       const ciphertext = publicEncrypt(
         {
           key: createPublicKey({
@@ -191,7 +216,8 @@ function api(options: FixtureOptions = {}) {
         Buffer.from(key),
       ).toString("base64");
       issued++;
-      if (options.loseFirstExchangeResponse) throw new Error("Simulated network disconnect after issuance");
+      if (options.loseFirstExchangeResponse)
+        throw new Error("Simulated network disconnect after issuance");
       return mockResponse(200, {
         status: "issued",
         accountEmail: "fixture@example.com",
@@ -227,10 +253,14 @@ function api(options: FixtureOptions = {}) {
   return {
     calls,
     code,
-    get operation() { return start.operation; },
+    get operation() {
+      return start.operation;
+    },
     riskHeaders,
     exchangeBodies,
-    get browserResult() { return browserResult; },
+    get browserResult() {
+      return browserResult;
+    },
     get redirectUri() {
       return start.redirectUri;
     },
@@ -263,51 +293,13 @@ async function runCommand(...args: string[]) {
 const run = (...extra: string[]) => runCommand("check", "8.8.8.8", ...extra);
 
 describe("Google authorization and the original risk command", () => {
-  it.each([
-    { firstRiskError: "invalid_api_key" },
-    { firstRiskError: "api_key_disabled", riskStatus: 403, riskKeyExpired: true },
-  ])("resumes the original JSON query with temporary access after a stale environment key (%j)", async (failure) => {
-    const stale = "nrs_live_stale_fixture";
-    vi.stubEnv("NETRISKSCAN_API_KEY", stale);
-    const service = api({ temporaryAccess: true, ...failure });
-    const result = await run("--json", "--fail-below", "90");
-    expect(result.exit).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual(risk);
-    expect(service.operation).toBe("check");
-    expect(service.riskHeaders).toEqual([`Bearer ${stale}`, `Bearer ${accessToken}`]);
-    expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
-    expect(credentials.save).not.toHaveBeenCalled();
-    expect(temporaryAccess.save).toHaveBeenCalledOnce();
-    expect(pending).toBeNull();
-    for (const secret of [accessToken, service.code]) {
-      expect(result.stdout).not.toContain(secret);
-      expect(result.stderr).not.toContain(secret);
-    }
-  });
-
-  it("can use temporary access when the OS keyring is unavailable", async () => {
-    const unavailable = new CredentialStoreUnavailable();
-    vi.mocked(credentials.read).mockRejectedValue(unavailable);
-    vi.mocked(authorizationStorage.read).mockRejectedValue(unavailable);
-    vi.mocked(authorizationStorage.save).mockRejectedValue(unavailable);
-    vi.mocked(temporaryAccess.save).mockRejectedValueOnce(unavailable);
-    const service = api({ temporaryAccess: true, storeUnavailable: true });
-    const result = await run("--json");
-    expect(result.exit).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual(risk);
-    expect(service.riskHeaders).toEqual([`Bearer ${accessToken}`]);
-    expect(credentials.save).not.toHaveBeenCalled();
-  });
-
-  it("sets an existing account key's temporary access as the default after auth login", async () => {
+  it("reuses temporary access from explicit login when there is no saved permanent key", async () => {
     const service = api({ temporaryAccess: true });
-    savedKey = key;
-    const login = await runCommand("auth", "login");
+    const login = await runCommand("auth", "login", "--temporary");
     expect(login.exit).toBe(0);
     expect(service.operation).toBe("check");
     expect(login.stderr).not.toContain(accessToken);
     expect(credentials.save).not.toHaveBeenCalled();
-    expect(savedKey).toBe(key);
     expect(temporaryAccess.save).toHaveBeenCalledOnce();
     expect(service.riskHeaders).toHaveLength(0);
 
@@ -340,8 +332,8 @@ describe("Google authorization and the original risk command", () => {
     expect(browserResponse?.status).toBe(200);
     expect(await browserResponse?.text()).toBe(
       "NetRiskScan CLI Authorization Successful\n\n" +
-      "Your account has been authenticated and the CLI has an API key.\n\n" +
-      "You can close this window and return to your terminal.\n",
+        "Your account has been authenticated and the CLI has an API key.\n\n" +
+        "You can close this window and return to your terminal.\n",
     );
     expect(first.stderr).toContain("Account: fixture@example.com");
     expect(first.stderr).toContain("Resuming previous request");
@@ -352,6 +344,7 @@ describe("Google authorization and the original risk command", () => {
       /^https:\/\/www\.netriskscan\.com\/developer\/cli\/loopback#/,
     );
     expect(service.calls[0]).toBe(path);
+    expect(service.operation).toBeUndefined();
     expect(service.calls.at(-2)).toMatch(/\/acknowledge$/);
     expect(service.calls.at(-1)).toBe("/v1/ip-risk/8.8.8.8");
     expect(service.exchangeBodies).toHaveLength(1);
@@ -414,7 +407,9 @@ describe("Google authorization and the original risk command", () => {
   it("opens the key-management path if the matching existing credential was lost", async () => {
     savedKey = "nrs_live_99999999_another_fixture_key";
     const service = api({ existing: true });
-    await expect(authorizeGoogle()).rejects.toMatchObject({ code: "installation_already_authorized" });
+    await expect(authorizeGoogle()).rejects.toMatchObject({
+      code: "installation_already_authorized",
+    });
     expect(service.issued).toBe(0);
     expect(credentials.save).not.toHaveBeenCalled();
     expect((await service.browserResult)?.status).toBe(400);
@@ -455,13 +450,13 @@ describe("Google authorization and the original risk command", () => {
   );
 
   it.each(["api_key_required", "api_key_expired"])(
-    "recovers from an unexpected %s once",
+    "reports an unexpected %s without retrying authentication",
     async (code) => {
       savedKey = "stale_local_key";
       const service = api({ firstRiskError: code, repeatRiskError: true });
       expect((await run()).exit).toBe(3);
-      expect(service.riskHeaders).toEqual(["Bearer stale_local_key", `Bearer ${key}`]);
-      expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
+      expect(service.riskHeaders).toEqual(["Bearer stale_local_key"]);
+      expect(openAuthorizationBrowser).not.toHaveBeenCalled();
     },
   );
 
@@ -486,7 +481,7 @@ describe("Google authorization and the original risk command", () => {
       const result = await run("--api-key", "explicit_bad_key", "--json");
       expect(result.exit).toBe(3);
       expect(JSON.parse(result.stdout)).toMatchObject({
-        error: { code, action: expect.stringContaining("auth login") },
+        error: { code, action: expect.stringContaining("config set api-key") },
       });
       expect(service.riskHeaders).toEqual(["Bearer explicit_bad_key"]);
       expect(openAuthorizationBrowser).not.toHaveBeenCalled();
@@ -534,83 +529,33 @@ describe("Google authorization and the original risk command", () => {
   });
 
   it.each(["invalid_api_key", "api_key_invalid", "api_key_revoked", "api_key_expired"])(
-    "auto-recovers from saved key %s, saves new key, retries check 8.8.8.8, and reuses new key on next run",
+    "leaves a rejected saved key in place (%s) and never starts Google",
     async (code) => {
       savedKey = "stale_deleted_account_key";
       const service = api({ firstRiskError: code });
-      const first = await run();
-      expect(first.exit).toBe(0);
-      expect(first.stderr).toContain("Opening Google sign-in in your browser...");
-      expect(first.stderr).toContain("✓ Google authentication successful");
-      expect(first.stderr).toContain("✓ API key saved successfully");
-      expect(first.stderr).toContain(`API Key: ${key}`);
-      expect(first.stderr).toContain("Retrying IP lookup: 8.8.8.8");
-      expect(first.stdout).not.toContain(key);
-      expect(credentials.remove).toHaveBeenCalledTimes(1);
-      expect(credentials.save).toHaveBeenCalledWith(key);
-      expect(savedKey).toBe(key);
-      expect(service.riskHeaders).toEqual(["Bearer stale_deleted_account_key", `Bearer ${key}`]);
-      expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
-
-      const second = await run();
-      expect(second.exit).toBe(0);
-      expect(second.stdout + second.stderr).not.toContain(key);
-      expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
-      expect(service.riskHeaders).toEqual([
-        "Bearer stale_deleted_account_key",
-        `Bearer ${key}`,
-        `Bearer ${key}`,
-      ]);
+      const result = await run("--json");
+      expect(result.exit).toBe(3);
+      expect(JSON.parse(result.stdout)).toMatchObject({ error: { code } });
+      expect(result.stdout + result.stderr).not.toContain(savedKey);
+      expect(credentials.remove).not.toHaveBeenCalled();
+      expect(credentials.save).not.toHaveBeenCalled();
+      expect(service.riskHeaders).toEqual(["Bearer stale_deleted_account_key"]);
+      expect(openAuthorizationBrowser).not.toHaveBeenCalled();
     },
   );
 
-  it("recovers when NETRISKSCAN_API_KEY is invalid in an interactive terminal without mutating env", async () => {
-    vi.stubEnv("NETRISKSCAN_API_KEY", "stale_env_key");
-    const service = api({ firstRiskError: "invalid_api_key" });
-    const result = await run();
-    expect(result.exit).toBe(0);
-    expect(result.stderr).toContain("NETRISKSCAN_API_KEY in your environment is invalid or expired");
-    expect(result.stderr).toContain(`API Key: ${key}`);
-    expect(process.env.NETRISKSCAN_API_KEY).toBe("stale_env_key");
-    expect(savedKey).toBe(key);
-    expect(service.riskHeaders).toEqual(["Bearer stale_env_key", `Bearer ${key}`]);
-  });
-
-  it("reuses the valid saved key when the environment key is rejected", async () => {
+  it("never tries a saved key after the environment key is rejected", async () => {
     vi.stubEnv("NETRISKSCAN_API_KEY", "stale_env_key");
     savedKey = key;
     const service = api({ firstRiskError: "invalid_api_key" });
-
     const result = await run("--json");
-
-    expect(result.exit).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual(risk);
-    expect(result.stderr).not.toContain(key);
-    expect(service.riskHeaders).toEqual(["Bearer stale_env_key", `Bearer ${key}`]);
-    expect(service.exchangeBodies).toHaveLength(0);
-    expect(openAuthorizationBrowser).not.toHaveBeenCalled();
-    expect(credentials.save).not.toHaveBeenCalled();
-  });
-
-  it("does not silently switch accounts when --api-key is explicitly passed in interactive mode", async () => {
-    savedKey = "stored_key";
-    const service = api({ firstRiskError: "invalid_api_key" });
-    const result = await run("--api-key", "explicit_bad_key");
     expect(result.exit).toBe(3);
-    expect(result.stderr).toContain("invalid_api_key");
-    expect(service.riskHeaders).toEqual(["Bearer explicit_bad_key"]);
+    expect(JSON.parse(result.stdout)).toMatchObject({ error: { code: "invalid_api_key" } });
+    expect(process.env.NETRISKSCAN_API_KEY).toBe("stale_env_key");
+    expect(savedKey).toBe(key);
+    expect(service.riskHeaders).toEqual(["Bearer stale_env_key"]);
+    expect(credentials.read).not.toHaveBeenCalled();
     expect(openAuthorizationBrowser).not.toHaveBeenCalled();
-  });
-
-  it("preserves valid JSON stdout during interactive invalid_api_key recovery", async () => {
-    savedKey = "stale_local_key";
-    const service = api({ firstRiskError: "invalid_api_key" });
-    const result = await run("--json");
-    expect(result.exit).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual(risk);
-    expect(result.stdout).not.toContain(key);
-    expect(result.stderr).not.toContain(key);
-    expect(service.riskHeaders).toEqual(["Bearer stale_local_key", `Bearer ${key}`]);
   });
 
   it.each(["api_key_disabled", "account_not_active", "account_suspended"])(
@@ -639,42 +584,27 @@ describe("Google authorization and the original risk command", () => {
     expect(openAuthorizationBrowser).not.toHaveBeenCalled();
   });
 
-  it("deduplicates concurrent invalid_api_key recovery in batch mode", async () => {
+  it("keeps in-flight batch requests on the same key when the server rejects it", async () => {
     savedKey = "stale_batch_key";
-    const directory = await mkdtemp(join(tmpdir(), "netriskscan-batch-recover-"));
+    const directory = await mkdtemp(join(tmpdir(), "netriskscan-batch-refused-"));
     try {
       const file = join(directory, "inputs.txt");
-      await writeFile(file, "8.8.8.8\n1.1.1.1\n9.9.9.9\n", "utf8");
-      const baseService = api();
-      const origFetch = globalThis.fetch;
-      let batchCalls = 0;
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (input: string, init: RequestInit) => {
-          const url = new URL(input);
-          if (url.pathname.startsWith("/v1/ip-risk/")) {
-            batchCalls += 1;
-            const auth = new Headers(init.headers).get("authorization");
-            if (auth === "Bearer stale_batch_key") {
-              return mockResponse(401, {
-                error: { code: "invalid_api_key", message: "Invalid API key." },
-              });
-            }
-          }
-          return origFetch(input, init);
-        }),
-      );
-      const result = await runCommand("batch", file, "--jsonl", "--concurrency", "3");
-      expect(result.exit).toBe(0);
+      await writeFile(file, "8.8.8.8\n1.1.1.1\n9.9.9.9\n");
+      const service = api({ firstRiskError: "invalid_api_key", repeatRiskError: true });
+      const result = await runCommand("batch", file, "--jsonl", "--concurrency", "2");
+      expect(result.exit).toBe(3);
       expect(
         result.stdout
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line)),
-      ).toEqual(["8.8.8.8", "1.1.1.1", "9.9.9.9"].map((ip) => ({ ip, ok: true, result: risk })));
-      expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
-      expect(baseService.issued).toBe(1);
-      expect(batchCalls).toBe(6);
+      ).toMatchObject([
+        { ip: "8.8.8.8", ok: false, error: { code: "invalid_api_key" } },
+        { ip: "1.1.1.1", ok: false, error: { code: "invalid_api_key" } },
+        { ip: "9.9.9.9", ok: false, error: { code: "invalid_api_key", attempted: false } },
+      ]);
+      expect(service.riskHeaders).toEqual(["Bearer stale_batch_key", "Bearer stale_batch_key"]);
+      expect(openAuthorizationBrowser).not.toHaveBeenCalled();
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -682,10 +612,7 @@ describe("Google authorization and the original risk command", () => {
 
   it("does not trigger auth recovery on network errors or 503 service errors", async () => {
     savedKey = "valid_key";
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockRejectedValue(new TypeError("fetch failed")),
-    );
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("fetch failed")));
     const netResult = await run("--max-retries", "0", "--json");
     expect(netResult.exit).toBe(4);
     expect(JSON.parse(netResult.stdout)).toMatchObject({ error: { code: "network_error" } });
@@ -693,9 +620,11 @@ describe("Google authorization and the original risk command", () => {
 
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue(
-        mockResponse(503, { error: { code: "temporarily_unavailable", message: "Busy" } }),
-      ),
+      vi
+        .fn()
+        .mockResolvedValue(
+          mockResponse(503, { error: { code: "temporarily_unavailable", message: "Busy" } }),
+        ),
     );
     const srvResult = await run("--max-retries", "0", "--json");
     expect(srvResult.exit).toBe(4);

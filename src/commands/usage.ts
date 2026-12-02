@@ -14,7 +14,8 @@ export function registerUsageCommand(program: Command): void {
     .command("usage")
     .alias("quota")
     .description("Show API usage and quota for the current monthly quota period")
-    .option("--api-key <key>", "Developer API key (overrides the environment and OS store)")
+    .option("--api-key <key>", "Developer API key for this command")
+    .option("--no-login", "Disable automatic Google login")
     .option("--base-url <url>", "Override the API base URL (advanced)")
     .option("--json", "Output machine-readable JSON")
     .option("--verbose", "Show rate limit and request id")
@@ -34,7 +35,7 @@ Notes:
 }
 
 async function runUsage(options: UsageOptions): Promise<void> {
-  const session = await requireSession(options, true, "usage");
+  const session = await requireSession(options);
   const spinner = options.json
     ? undefined
     : ora({
@@ -44,17 +45,9 @@ async function runUsage(options: UsageOptions): Promise<void> {
       });
 
   try {
-    const { data, meta } = await session.request(
-      async (client) => {
-        spinner?.start();
-        try {
-          return await client.getUsage();
-        } finally {
-          spinner?.stop();
-        }
-      },
-      { resumeMessage: "Retrying usage lookup..." },
-    );
+    spinner?.start();
+    const { data, meta } = await session.client.getUsage();
+    spinner?.stop();
 
     if (options.json) {
       printJson(data);

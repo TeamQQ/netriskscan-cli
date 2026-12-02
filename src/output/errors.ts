@@ -59,10 +59,12 @@ export function commandFailure(cause: unknown): CommandFailure {
             : undefined,
         resetAt: cause.quotaResetAt,
         upgradeUrl:
-          isMonthlyQuotaError(cause.code) || cause.code === "subscription_required"
+          isMonthlyQuotaError(cause.code) ||
+          cause.code === "subscription_required" ||
+          cause.code === "plan_not_allowed"
             ? WEB_PAGES.plans
             : undefined,
-        action: authenticationAction(cause.code),
+        action: authenticationAction(cause.apiKeyExpired ? "api_key_expired" : cause.code),
       },
     };
   }
@@ -97,13 +99,15 @@ function authenticationAction(code: string): string | undefined {
     case "api_key_invalid":
     case "api_key_expired":
     case "api_key_revoked":
-      return "Verify the configured key or run npx netriskscan-cli auth login.";
+      return "Replace the rejected key in --api-key, NETRISKSCAN_API_KEY, or netriskscan config set api-key.";
     case "api_key_disabled":
     case "account_not_active":
+    case "account_deleted":
     case "account_disabled":
     case "account_suspended":
     case "account_restricted":
       return "Your account or API key is restricted. Check your account status in the Developer Console.";
+    case "plan_not_allowed":
     case "subscription_required":
       return "Run npx netriskscan-cli upgrade to view available plans.";
     default:

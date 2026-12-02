@@ -1,3 +1,11 @@
+
+## Multi-machine API key configuration
+
+- Resolve credentials in strict order: command argument, environment variable, local credential, then Google sign-in when no credential is configured.
+- Add `config set/get/delete api-key`, hidden and stdin input, masked output with `--reveal`, and protected local file storage on Linux and macOS when the native store cannot save.
+- Add `--no-login` for unattended lookups. Preserve the original request after a successful first-time Google authorization.
+- Keep rejected credentials in place, report authentication and quota errors from the API, and show credential source and verification in `auth status`.
+
 ## [2.3.2](https://github.com/TeamQQ/netriskscan-cli/compare/v2.3.1...v2.3.2) (2026-12-02)
 
 

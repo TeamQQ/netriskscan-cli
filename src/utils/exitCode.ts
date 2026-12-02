@@ -22,10 +22,12 @@ export function exitCodeForApiErrorCode(code: string): ExitCodeValue {
     case "api_key_revoked":
     case "api_key_disabled":
     case "account_not_active":
+    case "account_deleted":
     case "account_disabled":
     case "account_suspended":
     case "account_restricted":
     case "scope_not_allowed":
+    case "plan_not_allowed":
     case "subscription_required":
       return ExitCode.AuthError;
     // The anonymous daily trial is an allowance like any other, so it reuses code 5 rather than

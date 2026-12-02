@@ -33,15 +33,10 @@ Use the CLI for investigations and operational tasks. Use the TypeScript client 
 npx netriskscan-cli check 8.8.8.8
 ```
 
-With a valid configured key, the lookup runs immediately. When an interactive
-command's environment key is rejected, the CLI tries the key saved in the OS
-credential store. If no local key works and automatic Google sign-in is available,
-the CLI opens your browser. After sign-in returns to the CLI on `127.0.0.1`, the
-CLI resumes the query with temporary access if the account has an active key
-that allows the operation.
-
-The loopback endpoint requires the current NetRiskScan service. With an existing key
-you can continue using the CLI on a headless device or against an older deployment.
+With a valid configured key, the lookup runs immediately. With no configured
+credential, a desktop terminal can open Google sign-in, save a newly issued key,
+and resume the lookup through a loopback callback on `127.0.0.1`. For servers or
+CI, inject `NETRISKSCAN_API_KEY` and use `--no-login`.
 
 ## Product overview
 
@@ -95,91 +90,112 @@ npm install -g netriskscan-cli
 netriskscan check 1.1.1.1
 ```
 
-The installed executable is `netriskscan`; the npm package name is `netriskscan-cli`.
+The npm package and executable are both available as `netriskscan-cli`.
+The existing `netriskscan` executable remains available.
 
-## Access model
+## API key authentication across machines
 
-The CLI resolves credentials in this order: `--api-key`, `NETRISKSCAN_API_KEY`,
-then the OS credential store. CLI lookups send `Authorization: Bearer <API_KEY>`.
-A rejected key returns an authentication error. The Free plan and paid plans use
-account-level quota.
+Use the same active Developer API key on each workstation, server, or container
+that needs access. Each request sends the selected key in the
+`Authorization: Bearer` header. The server applies the account's scopes, plan,
+rate limits, and shared quota. Use `ip-risk:read` for `check` and `batch`, and
+`usage:read` for `quota` and billing information.
 
-### Migrating from 1.x
+Credentials are selected in this order:
 
-Version 2 requires a key for all CLI lookups. Set `NETRISKSCAN_API_KEY` in CI/CD.
-Interactive Google sign-in can save temporary access locally. Existing authenticated scripts use
-the same query commands, success payloads, and numeric exit codes. Read `error.code`
-to distinguish failures that share an exit code.
+1. `--api-key` for one command.
+2. `NETRISKSCAN_API_KEY` for the current environment.
+3. The local credential for the official API.
+4. Google sign-in on an eligible desktop terminal with no credential.
 
-## Getting an API key
+A rejected credential stays in place and produces a nonzero exit code. Replace
+it at the source shown by `auth status`. CLI lookups in version 2 require
+Developer API credentials and retain their JSON/JSONL success payloads.
 
-To use an eligible key already on your account, sign in before running a query:
-
-```bash
-npx netriskscan-cli auth login
-```
-
-If the system browser cannot open, the CLI prints an authorization link. Open it in
-a browser on the same computer and keep the terminal running. The terminal waits
-up to ten minutes. Press Ctrl+C to cancel the query.
-
-Interactive `check --json` and `batch --jsonl` keep the response on stdout and put
-sign-in messages on stderr. Set `NETRISKSCAN_API_KEY` for CI, redirected output, or
-batch input piped on stdin.
-
-If your account has no eligible key, create one in the Developer Console.
-For a key you already manage in the [Developer Console](https://www.netriskscan.com/developer/keys),
-use `ip-risk:read` for `check` and `batch` and `usage:read` for quota and plan
-reads. Load the key from your secret manager into `NETRISKSCAN_API_KEY`.
+### One command or environment
 
 ```bash
-npx netriskscan-cli auth save
-npx netriskscan-cli check 8.8.8.8
+npx netriskscan-cli check 8.8.8.8 --api-key YOUR_API_KEY
 ```
 
-You can also pipe a key from a secret manager into `npx netriskscan-cli auth save --stdin`.
-The CLI saves it in Windows Credential Manager, macOS Keychain, or Linux Secret Service.
-If the store is unavailable, supply `NETRISKSCAN_API_KEY` from your secret manager for
-each invocation. `auth save` sets the variable within its own process.
+Plaintext command arguments can appear in shell history and process listings.
+Use hidden input or a secret manager for regular use.
 
-| Command                           | What it does                                                                                |
-| --------------------------------- | ------------------------------------------------------------------------------------------- |
-| `npx netriskscan-cli auth key`    | Reveals the stored key in an interactive terminal. `auth show` is also supported.           |
-| `npx netriskscan-cli auth status` | Checks the selected credential and shows available plan and monthly usage information.     |
-| `npx netriskscan-cli auth logout` | Removes the local credential. Server-side revocation is available in the Developer Console. |
+Linux and macOS (Bash):
 
-Google sign-in saves temporary Developer API access as the current local
-credential in the OS credential store. The token is never displayed. Explicit
-`--api-key` and `NETRISKSCAN_API_KEY` still take precedence. Use `auth save` to
-set a long-lived Key as the local credential.
+```bash
+read -rs NETRISKSCAN_API_KEY
+export NETRISKSCAN_API_KEY
+npx netriskscan-cli check 8.8.8.8 --no-login
+```
 
-### Automatic authentication recovery
+Windows PowerShell 7:
 
-When an interactive command (`check`, `usage`, `quota`, or `batch`) receives a
-recoverable authentication error (`invalid_api_key`, `api_key_invalid`,
-`api_key_required`, `api_key_expired`, or `api_key_revoked`) for a stored key or
-`NETRISKSCAN_API_KEY`:
+```powershell
+$env:NETRISKSCAN_API_KEY = Read-Host "NetRiskScan API key" -MaskInput
+npx netriskscan-cli check 8.8.8.8 --no-login
+```
 
-- If the environment key is rejected, the CLI tries the key in the OS credential
-  store. If it works, the command continues without opening Google sign-in.
-- If neither key works, the CLI clears any rejected CLI-managed key and opens
-  Google sign-in once. The server randomly selects an eligible key on that account
-  and grants access for up to 15 minutes. The CLI saves the token in the OS
-  credential store when available and retries the original request with its flags,
-  arguments, and output format. Subsequent commands can use the same credential
-  until it expires or the server rejects it.
-- If the environment key is stale, unset or update `NETRISKSCAN_API_KEY` to skip
-  the failed attempt on later commands.
-- Explicit `--api-key`, non-interactive/CI terminals, quota exhaustion, network
-  errors, and 5xx errors never trigger automatic browser sign-in. If a saved
-  temporary credential is disabled or lacks a scope needed by another command,
-  an interactive command can start a new authorization for that operation.
+Using a command argument or environment variable leaves local storage untouched.
+Inject `NETRISKSCAN_API_KEY` from your CI or service secret manager. If Docker
+mounts a secret as a file, read it through stdin:
 
-The loopback flow uses a random state, PKCE S256, and RSA-encrypted key delivery.
-The OS credential store holds the key and any pending delivery proof. If an
-account has an active key but this computer lacks a copy, use `netriskscan auth save`
-with a copy of a valid key. The server stores a one-way hash and cannot download
-the original key again.
+```bash
+netriskscan-cli config set api-key --stdin < /run/secrets/netriskscan_api_key
+netriskscan-cli check 8.8.8.8 --no-login
+```
+
+### Local storage and credential management
+
+```bash
+npx netriskscan-cli config set api-key                   # hidden terminal input
+npx netriskscan-cli config set api-key YOUR_API_KEY      # argument for this command
+secret-manager read netriskscan | npx netriskscan-cli config set api-key --stdin
+npx netriskscan-cli config get api-key                   # masked
+npx netriskscan-cli config get api-key --reveal          # prints the full secret
+npx netriskscan-cli auth status --json                   # verify the selected key
+npx netriskscan-cli quota --no-login
+npx netriskscan-cli config delete api-key
+```
+
+Local storage survives terminal and machine restarts. The CLI prefers Windows
+Credential Manager, macOS Keychain, or Linux Secret Service. On Linux and macOS,
+if the OS store cannot save the credential, the CLI uses an owner-only directory
+(`0700`) and file (`0600`) under `~/.netriskscan/credentials` with atomic writes.
+Use a persistent home volume to retain it across container recreation. A damaged
+or unsafe file returns an error. On Windows, unlock Credential Manager or inject
+the environment variable when the store is unavailable.
+
+`config set` saves a syntactically valid key locally without a network call.
+`auth status` reports the selected source, verification result, and any plan
+and quota the key can read. A network failure leaves the key unverified.
+`auth save` still validates a key provided through the environment or `--stdin`
+before saving. `auth show` and `auth key` use the same masked display and
+`--reveal` flag as `config get`. `auth logout` performs the same local cleanup. Local deletion leaves the server credential usable on other
+machines. Use the [Developer Console](https://www.netriskscan.com/developer/keys)
+for server-side revocation.
+
+## Google OAuth sign-in
+
+Run `npx netriskscan-cli check 8.8.8.8` in a desktop terminal with no configured
+credential. The CLI opens Google sign-in using a loopback callback. For an
+eligible account with no active key, the server can create or recognize the
+Developer account and deliver a new key. The CLI saves the key, shows it once
+on stderr in human mode, then resumes the original query. JSON and JSONL mode
+keep machine-readable output on stdout and omit the plaintext key.
+
+Use `auth login` to start this flow explicitly. With a configured credential,
+it verifies the selected key. When the account already has an active key, use a
+copy of that key. The server cannot recover the plaintext of an existing key.
+Without a copy, `auth login --temporary` can request short-lived query access
+for an existing account with an eligible key. A saved permanent key takes
+priority over cached temporary access.
+
+The callback has a ten-minute deadline. If automatic browser launch fails on
+a desktop, open the printed link in a browser on the same machine. Ctrl+C
+cancels the authorization. CI, SSH, headless Linux, redirected output, and
+`batch -` without a key fail with an authentication error. `--no-login`
+also disables OAuth in an interactive terminal.
 
 ## CLI and TypeScript integration
 
@@ -461,17 +477,18 @@ you opt into CI policy checks with `--fail-below` (see [CI/CD](#cicd)).
 
 ### Options
 
-| Option                 | Description                                                              |
-| ---------------------- | ------------------------------------------------------------------------ |
-| `--api-key <key>`      | API key for this call, overrides the environment and OS credential store |
-| `--base-url <url>`     | Override the API base URL (advanced)                                     |
-| `--json`               | Machine-readable JSON output (see [JSON output](#json-output))           |
-| `--verbose`            | Also print rate limit, quota, and request id                             |
-| `--debug`              | Print a stack trace / extra detail on failure                            |
-| `--timeout <ms>`       | Request timeout in milliseconds (default `10000`)                        |
-| `--max-retries <n>`    | Max automatic retries for `429`/`503` (default `3`)                      |
-| `--fail-below <index>` | CI gate: exit non-zero if `risk.index` is below this threshold           |
-| `--fail-on <flag>`     | CI gate: exit non-zero if the given flag is `true` (repeatable)          |
+| Option                 | Description                                                           |
+| ---------------------- | --------------------------------------------------------------------- |
+| `--no-login`           | Disable automatic Google login                                        |
+| `--api-key <key>`      | API key for this call, overrides the environment and local credential |
+| `--base-url <url>`     | Override the API base URL (advanced)                                  |
+| `--json`               | Machine-readable JSON output (see [JSON output](#json-output))        |
+| `--verbose`            | Also print rate limit, quota, and request id                          |
+| `--debug`              | Print a stack trace / extra detail on failure                         |
+| `--timeout <ms>`       | Request timeout in milliseconds (default `10000`)                     |
+| `--max-retries <n>`    | Max automatic retries for `429`/`503` (default `3`)                   |
+| `--fail-below <index>` | CI gate: exit non-zero if `risk.index` is below this threshold        |
+| `--fail-on <flag>`     | CI gate: exit non-zero if the given flag is `true` (repeatable)       |
 
 ## Usage & quota
 
@@ -552,14 +569,15 @@ lookups report `attempted: false` and can be selected for a later run.
 
 ### Options
 
-| Option              | Description                                                             |
-| ------------------- | ----------------------------------------------------------------------- |
-| `--api-key <key>`   | API key for this run, overrides the environment and OS credential store |
-| `--base-url <url>`  | Override the API base URL (advanced)                                    |
-| `--concurrency <n>` | Concurrent requests (default `5`, max `20`)                             |
-| `--jsonl`           | Newline-delimited JSON output (see [JSONL output](#jsonl-output))       |
-| `--timeout <ms>`    | Per-request timeout in milliseconds (default `10000`)                   |
-| `--max-retries <n>` | Max automatic retries per request for `429`/`503` (default `3`)         |
+| Option              | Description                                                          |
+| ------------------- | -------------------------------------------------------------------- |
+| `--no-login`        | Disable automatic Google login                                       |
+| `--api-key <key>`   | API key for this run, overrides the environment and local credential |
+| `--base-url <url>`  | Override the API base URL (advanced)                                 |
+| `--concurrency <n>` | Concurrent requests (default `5`, max `20`)                          |
+| `--jsonl`           | Newline-delimited JSON output (see [JSONL output](#jsonl-output))    |
+| `--timeout <ms>`    | Per-request timeout in milliseconds (default `10000`)                |
+| `--max-retries <n>` | Max automatic retries per request for `429`/`503` (default `3`)      |
 
 ## JSON output
 
@@ -666,12 +684,12 @@ domain, range or reason columns - so use `--jsonl` when you need the full record
 Configure `NETRISKSCAN_API_KEY` as a masked secret in your CI provider. For GitHub Actions:
 
 ```yaml
-- run: npx --yes netriskscan-cli check 8.8.8.8 --json --fail-below 60
+- run: npx --yes netriskscan-cli check 8.8.8.8 --no-login --json --fail-below 60
   env:
     NETRISKSCAN_API_KEY: ${{ secrets.NETRISKSCAN_API_KEY }}
 ```
 
-JSON, JSONL, CI, and non-TTY invocations skip browser setup. A missing key fails
+CI and non-TTY invocations skip browser setup. A missing key fails
 with exit code `3` and the machine-readable code `api_key_required`.
 
 `--fail-below` and `--fail-on` turn `check` into an IP reputation CI check: use it
@@ -695,7 +713,7 @@ Rules:
 
 | Variable               | Description                                                                                               |
 | ---------------------- | --------------------------------------------------------------------------------------------------------- |
-| `NETRISKSCAN_API_KEY`  | Developer API key from your secret manager. Takes precedence over the OS credential store.                |
+| `NETRISKSCAN_API_KEY`  | Developer API key from your secret manager. Takes precedence over the local credential.                   |
 | `NETRISKSCAN_BASE_URL` | Advanced: set an alternate API base URL. Only explicitly supplied keys are used with alternate endpoints. |
 
 ## Exit codes
@@ -733,23 +751,19 @@ With `--json` the CLI emits an error object on stdout:
 
 Known error codes:
 
-| HTTP status                                                                 | `error.code`              | Meaning                                                                       |
-| --------------------------------------------------------------------------- | ------------------------- | ----------------------------------------------------------------------------- |
-| 400                                                                         | `invalid_ip`              | The address is not a valid IPv4/IPv6 address                                  |
-| 400                                                                         | `invalid_request`         | Unsupported query parameter, or request too large                             |
-| 400                                                                         | `unsupported_parameter`   | e.g. `forceRefresh` / `force_refresh` / `refresh` - not supported             |
-| 401                                                                         | `invalid_api_key`         | Missing/malformed `Authorization` header, or key doesn't exist (auto-recovers in interactive mode) |
-| 403                                                                         | `api_key_disabled`        | Key or account disabled/restricted (stops without re-login)                   |
-| 403                                                                         | `scope_not_allowed`       | Key lacks the scope required for this endpoint                                |
-| 404                                                                         | `not_found`               | Unknown path                                                                  |
-| 404                                                                         | `feature_not_available`   | Endpoint is unavailable                                                       |
-| 429                                                                         | `rate_limit_exceeded`     | Per-minute request limit exceeded                                             |
-| 429                                                                         | `quota_exceeded`          | Monthly quota exhausted                                                       |
-| 503                                                                         | `temporarily_unavailable` | Transient rate-limit and service errors may be retried using `Retry-After` or |
-| exponential backoff. Monthly exhaustion (`quota_exceeded` in OpenAPI, also  |
-| recognized as `monthly_quota_exceeded`) and authentication errors are never |
-| retried. Use `error.code` to distinguish failures that share an exit code.  |
-| Pass `--debug` to `check` or `usage` for technical details in human output. |
+| HTTP status | `error.code`                                | Meaning                                                                          |
+| ----------- | ------------------------------------------- | -------------------------------------------------------------------------------- |
+| 400         | `invalid_ip`                                | Invalid IPv4 or IPv6 address                                                     |
+| 400         | `invalid_request`, `unsupported_parameter`  | Invalid request or unsupported options                                           |
+| 401         | `api_key_required`                          | API key required                                                                 |
+| 401         | `invalid_api_key`                           | Malformed, unknown, or revoked API key                                           |
+| 403         | `api_key_disabled`                          | Key, account, or plan restricted. The server may flag an expired key separately. |
+| 403         | `scope_not_allowed`                         | Key lacks the required scope                                                     |
+| 403         | `plan_not_allowed`, `subscription_required` | The current plan does not allow the operation                                    |
+| 404         | `not_found`, `feature_not_available`        | Unknown or unavailable endpoint                                                  |
+| 429         | `rate_limit_exceeded`                       | Request rate exceeded                                                            |
+| 429         | `monthly_quota_exceeded`, `quota_exceeded`  | Monthly quota exhausted                                                          |
+| 503         | `temporarily_unavailable`                   | Temporary service or rate-limit failure                                          |
 
 ## Rate limits & quota
 
@@ -845,14 +859,13 @@ See [examples/](examples/) for runnable scripts.
 
 ## Security
 
-- Google authorization displays a redacted key identifier. Use `auth key` to view a saved key explicitly.
-  Error output and browser URLs omit the API key.
+- First-time Google authorization displays a newly issued key on the interactive terminal once.
+  Use `config get api-key --reveal` to retrieve it later. Error output and browser URLs omit the key.
 - There is no telemetry: **the CLI does not collect usage analytics or telemetry** of any
   kind, in any version.
-- If `--debug` needs to show an authorization value, it is redacted
-  (`Bearer nrs_live_abcd****1234`) - never printed in full.
-- Prefer `export NETRISKSCAN_API_KEY=...` over passing `--api-key` inline, to keep the
-  key out of shell history and process listings where practical.
+- Debug output redacts key material from API errors. The CLI never logs the full authorization header.
+- Use the hidden `config set api-key` prompt or inject `NETRISKSCAN_API_KEY` from a secret
+  manager to keep plaintext out of command arguments and shell history.
 - See [SECURITY.md](SECURITY.md) for how to report vulnerabilities and what to do if a
   key leaks.
 
@@ -879,8 +892,8 @@ Endpoints called by the CLI:
 
 The CLI sends `transactionId`, `installationId`, `state`, `redirectUri`,
 `codeChallenge` (S256), and `publicKey` (base64 DER SPKI) in the start request.
-Query commands add `operation: "check"` or `operation: "usage"`. The
-`auth login` command requests `check` access.
+Automatic sign-in and `auth login` omit `operation` to request a permanent key.
+`auth login --temporary` sends `operation: "check"`.
 The server returns `flow: "loopback"`, `transactionId`, `expiresAt`, and the
 `https://www.netriskscan.com/developer/cli/loopback` browser URL
 with `#transactionId=<id>&state=<state>`. The registered redirect URI uses an
@@ -891,11 +904,11 @@ account and redirects to the registered URI with `state` and a one-time `code`
 (32 bytes encoded as base64url). It can instead return `state` and an OAuth
 `error` such as `access_denied`. The CLI exchanges the code by posting
 `{ codeVerifier, authorizationCode }` to `/v1/cli/authorization/loopback/{id}/exchange`.
-The server verifies the PKCE proof, expiry, and code use. Query authorization
+The server verifies the PKCE proof, expiry, and code use. Temporary authorization
 returns `access_token` with `accessToken` and `accessTokenExpiresAt`. The token
 inherits the selected key's scopes and the account's quota. If the account has
 no eligible key, the CLI reports the authorization error. For requests without
-`operation`, the server can issue an installation-bound key when the account
+`operation`, the server can issue a portable API key when the account
 has no active key. An `issued` response contains
 `accountEmail`, `keyId`, `encryptedApiKey` (base64), `encryption: "RSA-OAEP-256"`,
 and `expiresAt`. An `existing` response identifies an active account key and carries
@@ -951,9 +964,9 @@ Yes - `netriskscan check <ip> --json` prints the raw API response, and
 
 ### Does NetRiskScan CLI work without an API key?
 
-Interactive Google authorization gives query commands temporary access when the
-account has an eligible key. For unattended runs, set
-`NETRISKSCAN_API_KEY` before running the command.
+An eligible first-time user can sign in with Google on a desktop terminal and
+receive a new key. For unattended runs, inject `NETRISKSCAN_API_KEY` or configure
+a local key, then use `--no-login`.
 
 ## Official resources
 

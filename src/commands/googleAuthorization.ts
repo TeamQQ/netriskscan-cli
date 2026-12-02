@@ -214,7 +214,7 @@ async function post(
     if (code === "installation_already_authorized" || code === "key_limit_reached") {
       throw authError(
         code,
-        "This account already has an API key or has reached its key limit. Use a valid key with `netriskscan auth save` or NETRISKSCAN_API_KEY.",
+        "This account already has an API key or has reached its key limit. Use a valid key with `netriskscan config set api-key` or NETRISKSCAN_API_KEY.",
         WEB_PAGES.keys,
       );
     }
@@ -409,14 +409,14 @@ export async function authorizeGoogle(options: AuthorizeGoogleOptions = {}): Pro
       const keyId = data.keyId;
       if (typeof keyId !== "string" || !/^[a-f0-9]{8}$/.test(keyId) ||
           data.encryptedApiKey !== null || data.encryption !== null) throw invalidResponse();
-      if (!saved?.startsWith(`nrs_live_${keyId}_`)) {
+      if (!saved?.key.startsWith(`nrs_live_${keyId}_`)) {
         throw authError(
           "installation_already_authorized",
-          "Your account already has an API key. Use a copy of a valid key with `netriskscan auth save` or NETRISKSCAN_API_KEY. Existing keys cannot be downloaded again.",
+          "Your account already has an API key. Configure a copy using `netriskscan config set api-key` or NETRISKSCAN_API_KEY. Existing keys cannot be downloaded again.",
           WEB_PAGES.keys,
         );
       }
-      credential = saved;
+      credential = saved.key;
     } else {
       if (data.status !== "issued") throw invalidResponse();
       credential = decryptKey(data, importPrivateKey(pending.privateKey));

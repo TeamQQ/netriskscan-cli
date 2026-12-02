@@ -3,8 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerAuthCommand } from "../src/commands/auth.js";
 import { registerBillingCommands } from "../src/commands/billing.js";
 import { registerUsageCommand } from "../src/commands/usage.js";
-import { credentials, CredentialStoreUnavailable, temporaryAccess } from "../src/utils/credentials.js";
-import { isInteractive, openBrowser } from "../src/utils/browser.js";
+import {
+  credentials,
+  CredentialStoreUnavailable,
+  temporaryAccess,
+} from "../src/utils/credentials.js";
+import { openBrowser } from "../src/utils/browser.js";
 import { mockResponse } from "./helpers.js";
 
 vi.mock("../src/utils/credentials.js", async (importOriginal) => ({
@@ -36,6 +40,7 @@ beforeEach(() => {
     vi.fn(() => Promise.resolve(mockResponse(200, usage))),
   );
   vi.mocked(credentials.read).mockResolvedValue(null);
+  vi.mocked(credentials.save).mockResolvedValue("os_credential_store");
   vi.mocked(temporaryAccess.read).mockResolvedValue(null);
   vi.mocked(temporaryAccess.remove).mockResolvedValue(false);
   vi.mocked(openBrowser).mockResolvedValue(true);
@@ -68,11 +73,19 @@ async function run(...args: string[]) {
 describe("credential commands", () => {
   it("reports cached access as active when the selected key has only query scope", async () => {
     const accessToken = `nrs_cli_${"t".repeat(120)}`;
-    vi.mocked(temporaryAccess.read).mockResolvedValue({ accessToken, keyId: "1234abcd", expiresAt: Date.now() + 60_000 });
+    vi.mocked(temporaryAccess.read).mockResolvedValue({
+      accessToken,
+      keyId: "1234abcd",
+      expiresAt: Date.now() + 60_000,
+    });
     vi.mocked(fetch).mockResolvedValue(mockResponse(403, { error: { code: "scope_not_allowed" } }));
     const result = await run("auth", "status", "--json");
     expect(result.code).toBe(0);
-    expect(JSON.parse(result.output)).toMatchObject({ status: "active", storage: "temporary", source: "os_temporary_access" });
+    expect(JSON.parse(result.output)).toMatchObject({
+      status: "active",
+      storage: "temporary",
+      source: "os_temporary_access",
+    });
     expect(result.output).not.toContain(accessToken);
   });
 
@@ -99,9 +112,9 @@ describe("credential commands", () => {
     expect(code).toBe(3);
   });
 
-  it("shows a stored key only on explicit interactive request and masks status output", async () => {
-    vi.mocked(credentials.read).mockResolvedValue(testKey);
-    expect((await run("auth", "show")).output).toContain(testKey);
+  it("requires --reveal to show a stored key and masks status output", async () => {
+    vi.mocked(credentials.read).mockResolvedValue({ key: testKey, storage: "os_credential_store" });
+    expect((await run("auth", "show", "--reveal")).output).toContain(testKey);
     const status = await run("auth", "status", "--json");
     expect(JSON.parse(status.output)).toMatchObject({
       status: "active",
@@ -110,14 +123,13 @@ describe("credential commands", () => {
       plan: "free",
       quota: { limit: 5000, used: 4750, remaining: 250 },
     });
-    expect((await run("auth", "key")).output).toContain("sensitive credential");
+    expect((await run("auth", "key")).output).not.toContain(testKey);
     expect(status.output).not.toContain(testKey);
     const machine = await run("auth", "show", "--json");
     expect(JSON.parse(machine.output)).toMatchObject({
-      error: { code: "interactive_terminal_required" },
+      key: expect.stringContaining("****"),
     });
     expect(machine.output).not.toContain(testKey);
-    expect(isInteractive).toHaveBeenCalledWith(true);
   });
 
   it("removes only the local key", async () => {

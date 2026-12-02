@@ -1,34 +1,42 @@
+import { createInterface } from "node:readline";
+import { Writable } from "node:stream";
 import type { Command } from "commander";
 import { DEFAULT_BASE_URL } from "../client/NetRiskScanClient.js";
-import { NetRiskScanApiError } from "../client/errors.js";
+import {
+  isAccountRestrictedError,
+  isRecoverableAuthError,
+  NetRiskScanApiError,
+} from "../client/errors.js";
 import { redactApiKey } from "../client/headers.js";
-import { CliError, commandFailure } from "../output/errors.js";
-import { printJson } from "../output/json.js";
-import { formatNumber, formatUtcTimestamp, row } from "../output/format.js";
 import type { UsageResponse } from "../client/types.js";
-import { isInteractive, WEB_PAGES } from "../utils/browser.js";
+import { CliError, commandFailure } from "../output/errors.js";
+import { formatNumber, formatUtcTimestamp, row } from "../output/format.js";
+import { printJson } from "../output/json.js";
+import { WEB_PAGES } from "../utils/browser.js";
 import {
   authorizationStorage,
   credentials,
-  CredentialStoreUnavailable,
+  isKeySyntax,
   isTemporaryAccessToken,
   temporaryAccess,
 } from "../utils/credentials.js";
 import { ExitCode } from "../utils/exitCode.js";
+import { authorizeGoogle } from "./googleAuthorization.js";
 import {
   createClient,
-  isOfficialApi,
-  loginInteractively,
-  readLocalCredential,
+  mayAuthorize,
+  missingKey,
+  resolveApiKey,
   runCommand,
-  suppliedKey,
   validateKey,
+  type CommandOptions,
+  type ResolvedKey,
 } from "./session.js";
 
-interface AuthOptions {
-  apiKey?: string;
-  json?: boolean;
+interface AuthOptions extends CommandOptions {
   stdin?: boolean;
+  reveal?: boolean;
+  temporary?: boolean;
 }
 
 export function registerAuthCommand(program: Command): void {
@@ -36,52 +44,111 @@ export function registerAuthCommand(program: Command): void {
 
   auth
     .command("login")
-    .description("Sign in with Google and securely save temporary Developer API access")
-    .option("--json", "Return a machine-readable error when browser interaction is required")
-    .action((options: AuthOptions) => runCommand(options, () => loginInteractively(options)));
+    .description("Verify a configured key or sign in with Google")
+    .option("--api-key <key>", "Use an existing Developer API key for this command")
+    .option("--no-login", "Disable browser sign-in")
+    .option("--temporary", "Request temporary query access for a Google account with an active key")
+    .option("--json", "Output machine-readable status or errors")
+    .action((options: AuthOptions) =>
+      runCommand(options, async () => {
+        const selected = await resolveApiKey(options);
+        if (selected) return showStatus(options, selected);
+        if (!mayAuthorize(options)) throw missingKey(options);
+        await authorizeGoogle({
+          machineOutput: Boolean(options.json),
+          operation: options.temporary ? "check" : undefined,
+          requireStoredAccess: true,
+        });
+        if (options.json) printJson({ configured: true, source: "google_oauth" });
+      }),
+    );
 
   auth
     .command("save")
-    .description("Save an existing Developer API key in the OS credential store")
+    .description("Verify and save an existing Developer API key")
     .option("--stdin", "Read the key from piped stdin instead of NETRISKSCAN_API_KEY")
     .option("--json", "Output machine-readable JSON")
-    .action((options: AuthOptions) =>
-      runCommand(options, () => manageStore(() => saveKey(options))),
-    );
+    .action((options: AuthOptions) => runCommand(options, () => saveLegacyKey(options)));
 
   auth
     .command("show")
     .alias("key")
-    .description("Display the full stored API key in an interactive terminal")
-    .option("--json", "Return a machine-readable error without displaying the key")
-    .action((options: AuthOptions) =>
-      runCommand(options, () => manageStore(() => showKey(options))),
-    );
+    .description("Display the masked local API key")
+    .option("--reveal", "Display the full local API key")
+    .option("--json", "Output machine-readable JSON")
+    .action((options: AuthOptions) => runCommand(options, () => showKey(options)));
 
   auth
     .command("status")
-    .description("Show authentication, key source, current plan, and monthly quota")
+    .description("Verify the selected key and show its source, plan, and quota")
     .option("--api-key <key>", "Check an explicit Developer API key")
+    .option("--no-login", "Keep status non-interactive")
     .option("--json", "Output machine-readable JSON with a masked key")
-    .action((options: AuthOptions) => runCommand(options, () => showStatus(options)));
+    .action((options: AuthOptions) =>
+      runCommand(options, async () => showStatus(options, await resolveApiKey(options))),
+    );
 
   auth
     .command("logout")
-    .description("Remove the local key without revoking it at NetRiskScan")
+    .description("Remove credentials and pending authorization from this machine")
     .option("--json", "Output machine-readable JSON")
-    .action((options: AuthOptions) =>
-      runCommand(options, () => manageStore(() => logout(options))),
+    .action((options: AuthOptions) => runCommand(options, () => deleteKey(options)));
+}
+
+export function registerConfigCommand(program: Command): void {
+  const config = program.command("config").description("Manage the API key on this machine");
+
+  config
+    .command("set <setting> [value]")
+    .description("Save api-key from a value, hidden terminal input, or stdin")
+    .option("--stdin", "Read the API key from piped stdin")
+    .option("--json", "Output machine-readable JSON")
+    .action((setting: string, value: string | undefined, options: AuthOptions) =>
+      runCommand(options, async () => {
+        requireKeySetting(setting);
+        if (value !== undefined && options.stdin) {
+          throw new CliError(
+            "conflicting_key_input",
+            "Supply a value or --stdin.",
+            ExitCode.InvalidArgument,
+          );
+        }
+        const key = value ?? (options.stdin ? await readStdinKey() : await promptForKey());
+        await saveKey(key, options);
+      }),
+    );
+
+  config
+    .command("get <setting>")
+    .description("Read the local api-key in masked form")
+    .option("--reveal", "Display the full local API key")
+    .option("--json", "Output machine-readable JSON")
+    .action((setting: string, options: AuthOptions) =>
+      runCommand(options, async () => {
+        requireKeySetting(setting);
+        await showKey(options);
+      }),
+    );
+
+  config
+    .command("delete <setting>")
+    .description("Remove the local api-key")
+    .option("--json", "Output machine-readable JSON")
+    .action((setting: string, options: AuthOptions) =>
+      runCommand(options, async () => {
+        requireKeySetting(setting);
+        await deleteKey(options);
+      }),
     );
 }
 
-async function manageStore(action: () => Promise<void>): Promise<void> {
-  try {
-    await action();
-  } catch (error) {
-    if (error instanceof CredentialStoreUnavailable) {
-      throw new CliError("credential_store_unavailable", error.message, ExitCode.AuthError);
-    }
-    throw error;
+function requireKeySetting(setting: string): void {
+  if (setting !== "api-key") {
+    throw new CliError(
+      "unknown_setting",
+      "The supported setting is api-key.",
+      ExitCode.InvalidArgument,
+    );
   }
 }
 
@@ -96,7 +163,7 @@ async function readStdinKey(): Promise<string> {
   let input = "";
   for await (const chunk of process.stdin) {
     input += String(chunk);
-    if (input.length > 4096) {
+    if (input.length > 4098) {
       throw new CliError(
         "invalid_api_key",
         "The supplied API key is too long.",
@@ -104,163 +171,199 @@ async function readStdinKey(): Promise<string> {
       );
     }
   }
-  return validateKey(input.trim());
+  return input.trim();
 }
 
-async function saveKey(options: AuthOptions): Promise<void> {
-  const key = options.stdin ? await readStdinKey() : suppliedKey()?.key;
-  if (!key) {
+async function promptForKey(): Promise<string> {
+  if (!process.stdin.isTTY || !process.stderr.isTTY) {
     throw new CliError(
-      "api_key_required",
-      "Supply an existing API key through NETRISKSCAN_API_KEY or --stdin.",
-      ExitCode.AuthError,
-      WEB_PAGES.keys,
+      "key_input_required",
+      "Use an interactive terminal or pipe the API key into config set api-key --stdin.",
+      ExitCode.InvalidArgument,
     );
   }
-  if (isTemporaryAccessToken(key)) {
-    throw new CliError("invalid_api_key", "Use auth login to save temporary access.", ExitCode.AuthError);
+  const muted = new Writable({
+    write(_chunk, _encoding, done) {
+      done();
+    },
+  });
+  const input = createInterface({
+    input: process.stdin,
+    output: muted,
+    terminal: true,
+    historySize: 0,
+  });
+  process.stderr.write("API key: ");
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      const cancel = () =>
+        reject(new CliError("key_input_canceled", "API key input canceled.", ExitCode.AuthError));
+      input.once("line", resolve);
+      input.once("SIGINT", cancel);
+      input.once("close", cancel);
+      input.once("error", cancel);
+    });
+  } finally {
+    input.close();
+    process.stderr.write("\n");
   }
+}
 
-  // The store is used only for the official API. A scope rejection confirms the key is recognized.
+function permanentKey(value: string): string {
+  const key = validateKey(value);
+  if (isTemporaryAccessToken(key)) {
+    throw new CliError(
+      "invalid_api_key",
+      "Configure a permanent API key from the Developer Console.",
+      ExitCode.AuthError,
+    );
+  }
+  return key;
+}
+
+async function saveLegacyKey(options: AuthOptions): Promise<void> {
+  const value = options.stdin ? await readStdinKey() : process.env.NETRISKSCAN_API_KEY;
+  if (value === undefined) throw missingKey(options);
+
+  const key = permanentKey(value);
   const client = createClient(key, { baseUrl: DEFAULT_BASE_URL, maxRetries: "0" });
   try {
     await client.getUsage();
   } catch (error) {
-    if (!(
-      error instanceof NetRiskScanApiError &&
-      error.status === 403 &&
-      error.code === "scope_not_allowed"
-    ))
-      throw error;
+    if (!isScopeRefusal(error)) throw error;
   }
-  await credentials.save(key);
-  await temporaryAccess.remove();
-  process.env.NETRISKSCAN_API_KEY = key;
-  if (options.json) printJson({ saved: true, storage: "os_credential_store" });
-  else
-    process.stdout.write(
-      "API key saved in the OS credential store. Rerun your original command.\n",
-    );
+  await saveKey(key, options);
+}
+
+async function saveKey(value: string, options: AuthOptions): Promise<void> {
+  const storage = await credentials.save(permanentKey(value));
+  if (options.json) printJson({ saved: true, storage });
+  else process.stdout.write(`API key saved locally (${storage}). Run auth status to verify it.\n`);
 }
 
 async function showKey(options: AuthOptions): Promise<void> {
-  if (!isInteractive(options.json)) {
-    throw new CliError(
-      "interactive_terminal_required",
-      "Viewing a full API key requires an interactive terminal.",
-      ExitCode.InvalidArgument,
-    );
-  }
-  const key = await credentials.read();
-  if (!key || isTemporaryAccessToken(key)) {
+  const saved = await credentials.read();
+  if (!saved || isTemporaryAccessToken(saved.key)) {
     throw new CliError(
       "api_key_required",
-      "No stored API key to display. Use auth status to check temporary access.",
+      "No local API key is configured.",
       ExitCode.AuthError,
       WEB_PAGES.keys,
     );
   }
-  validateKey(key);
-  let plan = "Unavailable";
-  try {
-    const { data } = await createClient(key, {
-      baseUrl: DEFAULT_BASE_URL,
-      maxRetries: "0",
-    }).getUsage();
-    plan = data.plan;
-  } catch {
-    // The locally stored key is available to its owner even if the API is unreachable.
-  }
-  process.stdout.write(
-    `${row("Plan", plan)}\n\nYour stored API key is a sensitive credential. Keep it private.\n${key}\n`,
+  const key = options.reveal ? saved.key : redactApiKey(saved.key);
+  if (options.json) printJson({ key, storage: saved.storage });
+  else process.stdout.write(`${key}\n`);
+}
+
+function isScopeRefusal(error: unknown): boolean {
+  return (
+    error instanceof NetRiskScanApiError &&
+    error.status === 403 &&
+    error.code === "scope_not_allowed"
   );
 }
 
-async function showStatus(options: AuthOptions): Promise<void> {
-  const supplied = suppliedKey(options.apiKey);
-  let stored: Awaited<ReturnType<typeof readLocalCredential>> = null;
-  let storage = "empty";
-  try {
-    stored = await readLocalCredential();
-    if (stored) storage = stored.keyId ? "temporary" : "saved";
-  } catch (error) {
-    if (!(error instanceof CredentialStoreUnavailable)) throw error;
-    storage = "unavailable";
-  }
-  const selected = supplied ?? (isOfficialApi(options) ? stored : null);
-  const key = selected?.key;
+async function showStatus(options: AuthOptions, selected: ResolvedKey | null): Promise<void> {
   let status = "not_configured";
   let usage: UsageResponse | undefined;
+  let verified = false;
+  let accountStatus: string | undefined;
   let failure: ReturnType<typeof commandFailure> | undefined;
-  if (key) {
+  if (selected) {
     try {
-      const { data } = await createClient(key, { ...options, maxRetries: "0" }).getUsage();
-      status = "active";
+      const { data } = await createClient(selected.key, { ...options, maxRetries: "0" }).getUsage();
       usage = data;
+      verified = true;
+      accountStatus = "active";
+      status = "active";
     } catch (error) {
-      if (error instanceof NetRiskScanApiError && error.code === "scope_not_allowed" && isTemporaryAccessToken(key)) {
+      failure = commandFailure(error);
+      if (isScopeRefusal(error)) {
+        // The API authenticates the key before checking usage:read.
+        verified = true;
         status = "active";
+        accountStatus = "active";
       } else {
-        failure = commandFailure(error);
-        status = failure.info.code;
         process.exitCode = failure.exitCode;
+        status =
+          error instanceof CliError && error.code === "invalid_api_key" ? "invalid" : "unverified";
+        if (error instanceof NetRiskScanApiError) {
+          if (error.apiKeyExpired || isRecoverableAuthError(error.status, error.code)) {
+            status = "invalid";
+          } else if (isAccountRestrictedError(error.code)) {
+            status = "restricted";
+            // api_key_disabled can represent several key, account or plan states.
+            accountStatus = error.code === "api_key_disabled" ? undefined : error.code;
+          }
+        }
       }
     }
   }
   const details = {
-    configured: Boolean(key),
+    configured: Boolean(selected),
+    verified,
     status,
-    source: supplied?.source ?? (key ? (stored?.keyId ? "os_temporary_access" : "os_credential_store") : undefined),
-    key: key && !isTemporaryAccessToken(key) ? redactApiKey(key) : undefined,
+    source: selected?.source,
+    key:
+      selected && isKeySyntax(selected.key) && !isTemporaryAccessToken(selected.key)
+        ? redactApiKey(selected.key)
+        : undefined,
     plan: usage?.plan,
-    accountStatus: status === "active" ? "active" : undefined,
+    accountStatus,
     quota: usage?.units,
     quotaResetAt: usage?.period.end,
-    storage,
+    storage: selected?.keyId
+      ? "temporary"
+      : selected?.source === "credential_file" || selected?.source === "os_credential_store"
+        ? "saved"
+        : undefined,
     error: failure?.info,
   };
   if (options.json) {
     printJson(details);
-  } else {
-    const lines = [
-      row("Authentication", status),
-      row("Local credential", storage),
-      row("Key source", details.source ?? "Unavailable"),
-      row("Key", details.key ?? "Unavailable"),
-      row("Plan", usage?.plan ?? "Unavailable"),
-      row("Account status", usage ? "Active" : "Unavailable"),
-      row("Google account", "See Developer Console"),
-    ];
-    if (usage) {
-      lines.push(
-        row("Monthly limit", formatNumber(usage.units.limit)),
-        row("Used", formatNumber(usage.units.used)),
-        row("Remaining", formatNumber(usage.units.remaining)),
-        row("Resets", formatUtcTimestamp(usage.period.end) ?? usage.period.end),
-      );
-    }
-    if (failure) lines.push(failure.info.message);
-    if (!key) lines.push(WEB_PAGES.keys);
-    process.stdout.write(`${lines.join("\n")}\n`);
+    return;
   }
+
+  const lines = [
+    row("Authentication", status),
+    row("Server verified", verified ? "Yes" : "No"),
+    row("Key source", details.source ?? "Unavailable"),
+    row("Key", details.key ?? "Unavailable"),
+    row("Plan", usage?.plan ?? "Unavailable"),
+    row("Account status", accountStatus ?? "Unavailable"),
+  ];
+  if (usage) {
+    lines.push(
+      row("Monthly limit", formatNumber(usage.units.limit)),
+      row("Used", formatNumber(usage.units.used)),
+      row("Remaining", formatNumber(usage.units.remaining)),
+      row("Resets", formatUtcTimestamp(usage.period.end) ?? usage.period.end),
+    );
+  }
+  if (failure) {
+    lines.push(failure.info.message);
+    if (failure.info.action) lines.push(failure.info.action);
+    if (failure.info.upgradeUrl) lines.push(failure.info.upgradeUrl);
+  }
+  if (!selected) lines.push(WEB_PAGES.keys);
+  process.stdout.write(`${lines.join("\n")}\n`);
 }
 
-async function logout(options: AuthOptions): Promise<void> {
+async function deleteKey(options: AuthOptions): Promise<void> {
   await authorizationStorage.remove();
-  const removedKey = await credentials.remove();
   const removedTemporary = await temporaryAccess.remove();
+  const removedKey = await credentials.remove();
   const removed = removedKey || removedTemporary;
-  const environmentKeyConfigured = Boolean(process.env.NETRISKSCAN_API_KEY);
+  const environmentKeyConfigured = process.env.NETRISKSCAN_API_KEY !== undefined;
   if (options.json) {
     printJson({ removed, serverKeyRevoked: false, environmentKeyConfigured });
   } else {
-    const local = removed ? "Removed the local credential." : "No local credential was saved.";
     process.stdout.write(
-      `${local} The server API key remains valid until revoked in the Developer Console.\n`,
+      removed ? "Removed the local credential.\n" : "No local credential was saved.\n",
     );
+    process.stdout.write("The server API key remains usable on other machines.\n");
     if (environmentKeyConfigured)
-      process.stdout.write(
-        "NETRISKSCAN_API_KEY is still set in this shell. Clear it in the parent shell to stop using it.\n",
-      );
+      process.stdout.write("NETRISKSCAN_API_KEY is still set in this shell.\n");
   }
 }

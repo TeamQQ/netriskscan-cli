@@ -9,7 +9,6 @@ import { CliError, reportFailure } from "../output/errors.js";
 import { warnAboutQuota } from "../utils/quotaWarnings.js";
 import {
   isOfficialApi,
-  offerQuotaUpgrade,
   quotaFailure,
   requireSession,
   runCommand,
@@ -39,7 +38,8 @@ export function registerCheckCommand(program: Command): void {
   program
     .command("check <ip>")
     .description("Check IP risk and network intelligence")
-    .option("--api-key <key>", "Developer API key (overrides the environment and OS store)")
+    .option("--api-key <key>", "Developer API key for this command")
+    .option("--no-login", "Disable automatic Google login")
     .option("--base-url <url>", "Override the API base URL (advanced)")
     .option("--json", "Output machine-readable JSON")
     .option("--verbose", "Show rate limit, quota and request id")
@@ -103,17 +103,9 @@ async function runCheck(ip: string, options: CheckOptions): Promise<void> {
       });
 
   try {
-    const { data, meta } = await session.request(
-      async (client) => {
-        spinner?.start();
-        try {
-          return await client.checkIp(ip);
-        } finally {
-          spinner?.stop();
-        }
-      },
-      { resumeMessage: `Retrying IP lookup: ${ip}` },
-    );
+    spinner?.start();
+    const { data, meta } = await session.client.checkIp(ip);
+    spinner?.stop();
 
     if (useJson) {
       printJson(data);
@@ -127,10 +119,10 @@ async function runCheck(ip: string, options: CheckOptions): Promise<void> {
 
     process.exitCode = evaluateCiPolicy(data, options);
   } catch (err) {
+    spinner?.stop();
     const failure = await quotaFailure(err, session.client);
     reportFailure(failure, options);
     process.exitCode = failure.exitCode;
-    await offerQuotaUpgrade(failure.info.code, options);
   }
 }
 

@@ -18,6 +18,9 @@ beforeEach(() => {
   vi.stubEnv("CI", undefined);
   vi.stubEnv("GITHUB_ACTIONS", undefined);
   vi.stubEnv("TF_BUILD", undefined);
+  vi.stubEnv("SSH_CONNECTION", undefined);
+  vi.stubEnv("SSH_TTY", undefined);
+  vi.stubEnv("DISPLAY", ":1");
   vi.stubGlobal("fetch", vi.fn());
   vi.mocked(credentials.read).mockResolvedValue(null);
   vi.mocked(authorizeGoogle).mockResolvedValue("authorized_key");
@@ -33,12 +36,17 @@ afterEach(() => {
 describe("CLI credential precedence", () => {
   it("uses explicit, environment, and OS keys in that order", async () => {
     vi.stubEnv("NETRISKSCAN_API_KEY", "environment_key");
-    vi.mocked(credentials.read).mockResolvedValue("stored_key");
-    expect((await requireSession({ apiKey: "explicit_key" })).key).toBe("explicit_key");
-    expect((await requireSession({})).key).toBe("environment_key");
+    vi.mocked(credentials.read).mockResolvedValue({
+      key: "stored_key",
+      storage: "os_credential_store",
+    });
+    expect((await requireSession({ apiKey: "explicit_key" })).quotaWarningIdentity).toBe(
+      "explicit_key",
+    );
+    expect((await requireSession({})).quotaWarningIdentity).toBe("environment_key");
     expect(credentials.read).not.toHaveBeenCalled();
-    vi.stubEnv("NETRISKSCAN_API_KEY", "");
-    expect((await requireSession({})).key).toBe("stored_key");
+    vi.stubEnv("NETRISKSCAN_API_KEY", undefined);
+    expect((await requireSession({})).quotaWarningIdentity).toBe("stored_key");
     expect(authorizeGoogle).not.toHaveBeenCalled();
   });
 
@@ -50,7 +58,10 @@ describe("CLI credential precedence", () => {
   });
 
   it("does not use the production OS key with a custom API base URL", async () => {
-    vi.mocked(credentials.read).mockResolvedValue("stored_key");
+    vi.mocked(credentials.read).mockResolvedValue({
+      key: "stored_key",
+      storage: "os_credential_store",
+    });
     await expect(requireSession({ baseUrl: "https://test.example" })).rejects.toMatchObject({
       code: "api_key_required",
     });
@@ -79,24 +90,34 @@ describe("CLI credential precedence", () => {
     try {
       Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
       Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
-      await expect(requireSession({})).resolves.toMatchObject({ key: "authorized_key" });
+      await expect(requireSession({})).resolves.toMatchObject({
+        quotaWarningIdentity: "authorized_key",
+      });
       await expect(requireSession({ json: true })).resolves.toMatchObject({
-        key: "authorized_key",
+        quotaWarningIdentity: "authorized_key",
       });
       await expect(requireSession({ jsonl: true })).resolves.toMatchObject({
-        key: "authorized_key",
+        quotaWarningIdentity: "authorized_key",
       });
       Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
       await expect(requireSession({ json: true })).rejects.toMatchObject({
         code: "api_key_required",
       });
       Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+      vi.stubEnv("SSH_CONNECTION", "mock-ssh");
+      await expect(requireSession({})).rejects.toMatchObject({ code: "api_key_required" });
+      vi.stubEnv("SSH_CONNECTION", undefined);
+      if (process.platform === "linux") {
+        vi.stubEnv("DISPLAY", undefined);
+        vi.stubEnv("WAYLAND_DISPLAY", undefined);
+        await expect(requireSession({})).rejects.toMatchObject({ code: "api_key_required" });
+      }
       vi.stubEnv("CI", "true");
       await expect(requireSession({})).rejects.toMatchObject({ code: "api_key_required" });
       expect(vi.mocked(authorizeGoogle).mock.calls).toEqual([
-        [{ machineOutput: false, operation: "check" }],
-        [{ machineOutput: true, operation: "check" }],
-        [{ machineOutput: true, operation: "check" }],
+        [{ machineOutput: false }],
+        [{ machineOutput: true }],
+        [{ machineOutput: true }],
       ]);
       expect(fetch).not.toHaveBeenCalled();
     } finally {
