@@ -1,3 +1,15 @@
+# [2.2.0](https://github.com/TeamQQ/netriskscan-cli/compare/v2.1.0...v2.2.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* **auth:** honor one-time CLI key exchange and reuse saved keys ([b13453a](https://github.com/TeamQQ/netriskscan-cli/commit/b13453abd3081906ff75551033a8440e22d9985e))
+
+
+### Features
+
+* **cli:** resume queries after loopback Google authorization ([31cf0b5](https://github.com/TeamQQ/netriskscan-cli/commit/31cf0b5f2e58d8a626df8d092e08ca043c4285b3))
+
 # [2.1.0](https://github.com/TeamQQ/netriskscan-cli/compare/v2.0.0...v2.1.0) (2026-12-02)
 
 
