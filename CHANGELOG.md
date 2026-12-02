@@ -1,3 +1,11 @@
+## [2.3.2](https://github.com/TeamQQ/netriskscan-cli/compare/v2.3.1...v2.3.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **auth:** keep Google CLI access as the current local credential ([a55f145](https://github.com/TeamQQ/netriskscan-cli/commit/a55f14592b64f6ced00d010c162bb6830c2a8124))
+* **auth:** resume CLI queries with temporary Developer API access ([51d12c9](https://github.com/TeamQQ/netriskscan-cli/commit/51d12c92fd22b815c8c40b5112a6951bed058cf7))
+
 ## [2.3.1](https://github.com/TeamQQ/netriskscan-cli/compare/v2.3.0...v2.3.1) (2026-12-02)
 
 

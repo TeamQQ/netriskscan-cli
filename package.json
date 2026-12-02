@@ -1,6 +1,6 @@
 {
   "name": "netriskscan-cli",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "description": "Official NetRiskScan CLI and TypeScript client for IP reputation and network intelligence, with secure CLI API key storage and monthly quota reporting.",
   "keywords": [
     "netriskscan",
