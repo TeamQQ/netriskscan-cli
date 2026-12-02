@@ -79,15 +79,20 @@ describe("CLI credential precedence", () => {
       Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
       Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
       await expect(requireSession({})).resolves.toMatchObject({ key: "authorized_key" });
+      await expect(requireSession({ json: true })).resolves.toMatchObject({
+        key: "authorized_key",
+      });
+      await expect(requireSession({ jsonl: true })).resolves.toMatchObject({
+        key: "authorized_key",
+      });
+      Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
       await expect(requireSession({ json: true })).rejects.toMatchObject({
         code: "api_key_required",
       });
-      await expect(requireSession({ jsonl: true })).rejects.toMatchObject({
-        code: "api_key_required",
-      });
+      Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
       vi.stubEnv("CI", "true");
       await expect(requireSession({})).rejects.toMatchObject({ code: "api_key_required" });
-      expect(authorizeGoogle).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(authorizeGoogle).mock.calls).toEqual([[false], [true], [true]]);
       expect(fetch).not.toHaveBeenCalled();
     } finally {
       if (originalInput) Object.defineProperty(process.stdin, "isTTY", originalInput);

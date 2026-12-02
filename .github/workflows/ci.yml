@@ -37,6 +37,7 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
+      - run: npm test -- tests/googleAuthorization.test.ts
       - if: runner.os == 'macOS'
         shell: bash
         run: |

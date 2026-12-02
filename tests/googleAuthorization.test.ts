@@ -1,8 +1,12 @@
 import { constants, createHash, createPublicKey, publicEncrypt, randomBytes } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerCheckCommand } from "../src/commands/check.js";
-import { AUTHORIZATION_PAGE, openAuthorizationBrowser } from "../src/utils/browser.js";
+import { registerBatchCommand } from "../src/commands/batch.js";
+import { LOOPBACK_AUTHORIZATION_PAGE, openAuthorizationBrowser } from "../src/utils/browser.js";
 import {
   authorizationStorage,
   credentials,
@@ -24,8 +28,7 @@ vi.mock("../src/utils/credentials.js", async (importOriginal) => ({
   credentials: { read: vi.fn(), save: vi.fn() },
   authorizationStorage: { read: vi.fn(), save: vi.fn(), remove: vi.fn() },
 }));
-vi.mock("node:timers/promises", () => ({ setTimeout: vi.fn(async () => undefined) }));
-
+const browserFetch = globalThis.fetch;
 const key = "nrs_live_fixture_key_this_is_not_a_real_credential";
 const risk = {
   requestId: "req_test_cli",
@@ -33,7 +36,7 @@ const risk = {
   flags: {},
   network: {},
 };
-const path = "/v1/cli/authorization";
+const path = "/v1/cli/authorization/loopback";
 let pending: number[] | null;
 let savedKey: string | null;
 
@@ -70,10 +73,13 @@ interface FixtureOptions {
   badState?: boolean;
   badProof?: boolean;
   badCode?: boolean;
+  canceled?: boolean;
+  unavailable?: boolean;
+  legacyBrowser?: boolean;
   expire?: boolean;
-  slowDown?: boolean;
   loseFirstExchangeResponse?: boolean;
   firstRiskError?: string;
+  riskStatus?: number;
   repeatRiskError?: boolean;
 }
 
@@ -85,16 +91,16 @@ function api(options: FixtureOptions = {}) {
   const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
   let start: Record<string, string> = {};
   let delivered = false;
-  let polls = 0;
   let issued = 0;
   let ciphertext: string | undefined;
   const fetch = vi.fn(async (input: string, init: RequestInit) => {
     const route = new URL(input).pathname;
     calls.push(route);
+    if (route === "/v1/usage") return mockResponse(403, { error: { code: "scope_not_allowed" } });
     if (route.startsWith("/v1/ip-risk/")) {
       riskHeaders.push(new Headers(init.headers).get("authorization"));
       if (options.firstRiskError && (riskHeaders.length === 1 || options.repeatRiskError)) {
-        return mockResponse(401, {
+        return mockResponse(options.riskStatus ?? 401, {
           error: { code: options.firstRiskError, message: "Access refused." },
         });
       }
@@ -105,21 +111,25 @@ function api(options: FixtureOptions = {}) {
     expect(init.redirect).toBe("error");
     const body = JSON.parse(String(init.body)) as Record<string, string>;
     if (route === path) {
+      if (options.unavailable) return mockResponse(404, { error: { code: "not_found" } });
       start = body;
       expect(body.transactionId).toMatch(/^[a-f0-9]{32}$/);
       expect(body.state).toMatch(/^[A-Za-z0-9_-]{43}$/);
       expect(body.installationId).toBe("1".repeat(32));
-      const state = options.badState ? "a".repeat(43) : body.state;
+      expect(body.redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/oauth\/callback$/);
+      if (options.legacyBrowser) {
+        return mockResponse(200, {
+          transactionId: body.transactionId,
+          browserUrl: "https://www.netriskscan.com/developer/cli",
+          confirmationCode: "00000000",
+          expiresAt,
+        });
+      }
       return mockResponse(200, {
+        flow: "loopback",
         transactionId: body.transactionId,
-        browserUrl: `${AUTHORIZATION_PAGE}#transactionId=${body.transactionId}&state=${state}&purpose=authorization`,
-        confirmationCode: createHash("sha256")
-          .update(body.state)
-          .digest("hex")
-          .slice(0, 8)
-          .toUpperCase(),
+        browserUrl: `${LOOPBACK_AUTHORIZATION_PAGE}#transactionId=${body.transactionId}&state=${body.state}`,
         expiresAt: options.expire ? "2000-01-01T00:00:00Z" : expiresAt,
-        intervalSeconds: 5,
       });
     }
     expect(route).toContain(`${path}/${start.transactionId}/`);
@@ -127,25 +137,11 @@ function api(options: FixtureOptions = {}) {
       start.codeChallenge,
     );
     expect(body.codeVerifier).not.toBe(start.state);
-    if (route.endsWith("/poll")) {
-      if (options.badProof) {
-        return mockResponse(401, {
-          error: { code: "invalid_transaction_proof", message: body.codeVerifier },
-        });
-      }
-      polls++;
-      if (polls === 1 && options.slowDown) {
-        return mockResponse(429, { error: { code: "slow_down" } }, { "retry-after": "6" });
-      }
-      if (polls === 1)
-        return mockResponse(200, { status: "pending", authorizationCode: null, expiresAt });
-      return mockResponse(200, { status: "authorized", authorizationCode: code, expiresAt });
-    }
     expect(body.authorizationCode).toBe(code);
     if (route.endsWith("/exchange")) {
       exchangeBodies.push(String(init.body));
       expect(Buffer.from(pending ?? []).toString("utf8")).toContain(code);
-      if (options.badCode) {
+      if (options.badCode || options.badProof) {
         return mockResponse(401, { error: { code: "invalid_transaction_proof", message: code } });
       }
       if (delivered) return mockResponse(409, { error: { code: "already_delivered" } });
@@ -167,6 +163,7 @@ function api(options: FixtureOptions = {}) {
           throw new Error("Simulated network disconnect after issuance");
       }
       return mockResponse(200, {
+        accountEmail: "fixture@example.com",
         keyId: "test-key",
         encryptedApiKey: ciphertext,
         encryption: "RSA-OAEP-256",
@@ -178,18 +175,39 @@ function api(options: FixtureOptions = {}) {
     delivered = true;
     return new Response(null, { status: 204 });
   });
+  const launcher = vi.mocked(openAuthorizationBrowser);
+  const open = launcher.getMockImplementation();
+  launcher.mockImplementation(async (url) => {
+    expect(url).toBe(
+      `${LOOPBACK_AUTHORIZATION_PAGE}#transactionId=${start.transactionId}&state=${start.state}`,
+    );
+    const callback = new URL(start.redirectUri);
+    callback.searchParams.set("code", code);
+    callback.searchParams.set("state", "a".repeat(43));
+    if (options.badState) expect((await browserFetch(callback)).status).toBe(400);
+    callback.searchParams.set("state", start.state);
+    if (options.canceled) {
+      callback.searchParams.delete("code");
+      callback.searchParams.set("error", "access_denied");
+    }
+    expect((await browserFetch(callback)).status).toBe(200);
+    return (await open?.(url)) ?? true;
+  });
   vi.stubGlobal("fetch", fetch);
   return {
     calls,
     riskHeaders,
     exchangeBodies,
+    get redirectUri() {
+      return start.redirectUri;
+    },
     get issued() {
       return issued;
     },
   };
 }
 
-async function run(...extra: string[]) {
+async function runCommand(...args: string[]) {
   let stdout = "";
   let stderr = "";
   vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
@@ -203,22 +221,26 @@ async function run(...extra: string[]) {
   process.exitCode = undefined;
   const program = new Command();
   registerCheckCommand(program);
-  await program.parseAsync(["check", "8.8.8.8", ...extra], { from: "user" });
+  registerBatchCommand(program);
+  await program.parseAsync(args, { from: "user" });
   return { stdout, stderr, exit: process.exitCode ?? 0 };
 }
 
+const run = (...extra: string[]) => runCommand("check", "8.8.8.8", ...extra);
+
 describe("Google authorization and the original risk command", () => {
-  it("waits for approval, decrypts and saves the key before querying, then reuses it", async () => {
-    const service = api({ slowDown: true, loseFirstExchangeResponse: true });
+  it("waits for the loopback callback, saves the key before querying, then reuses it", async () => {
+    const service = api({ badState: true, loseFirstExchangeResponse: true });
     const first = await run("--fail-below", "90");
     expect(first.exit).toBe(0);
     expect(first.stdout).toContain(key);
-    expect(first.stdout).toContain("API Key saved successfully.");
-    expect(first.stderr).toContain("Confirmation code:");
+    expect(first.stderr).toContain("fixture@example.com");
+    expect(first.stderr).toContain("Resuming previous request");
+    expect(first.stderr).not.toMatch(/confirmation code|Authorize installation/i);
     expect(first.stderr).not.toContain(key);
     expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
     expect(vi.mocked(openAuthorizationBrowser).mock.calls[0]?.[0]).toMatch(
-      /^https:\/\/www\.netriskscan\.com\/developer\/cli#/,
+      /^https:\/\/www\.netriskscan\.com\/developer\/cli\/loopback#/,
     );
     expect(service.calls[0]).toBe(path);
     expect(service.calls.at(-2)).toMatch(/\/acknowledge$/);
@@ -228,6 +250,7 @@ describe("Google authorization and the original risk command", () => {
     expect(service.issued).toBe(1);
     expect(service.riskHeaders).toEqual([`Bearer ${key}`]);
     expect(pending).toBeNull();
+    await expect(browserFetch(service.redirectUri)).rejects.toThrow();
     delete process.env.NETRISKSCAN_API_KEY;
     const second = await run("--json");
     expect(JSON.parse(second.stdout)).toEqual(risk);
@@ -236,13 +259,14 @@ describe("Google authorization and the original risk command", () => {
     expect(service.exchangeBodies).toHaveLength(2);
   });
 
-  it("prints a safe browser fallback with the same confirmation code and resumes automatically", async () => {
+  it("prints a same-device fallback URL and preserves JSON output after sign-in", async () => {
     vi.mocked(openAuthorizationBrowser).mockResolvedValue(false);
     api();
-    const result = await run();
+    const result = await run("--json");
     expect(result.exit).toBe(0);
-    expect(result.stderr).toContain(AUTHORIZATION_PAGE + "#");
-    expect(result.stderr).toContain("Confirmation code:");
+    expect(result.stderr).toContain(LOOPBACK_AUTHORIZATION_PAGE + "#");
+    expect(JSON.parse(result.stdout)).toEqual(risk);
+    expect(result.stdout).not.toContain(key);
     expect(result.stderr).not.toContain(key);
   });
 
@@ -273,15 +297,20 @@ describe("Google authorization and the original risk command", () => {
     expect(credentials.save).toHaveBeenCalledTimes(1);
   });
 
-  it.each([{ badState: true }, { badProof: true }, { expire: true }])(
-    "rejects an invalid state, proof, or expiry before exchange (%j)",
+  it.each([{ canceled: true }, { expire: true }, { unavailable: true }, { legacyBrowser: true }])(
+    "stops before exchange for cancellation, expiry, or an unsupported service (%j)",
     async (options) => {
       const service = api(options);
-      expect((await run()).exit).toBe(3);
+      const result = await run();
+      expect(result.exit).toBe(3);
       expect(service.exchangeBodies).toHaveLength(0);
       expect(service.riskHeaders).toHaveLength(0);
       expect(credentials.save).not.toHaveBeenCalled();
-      if (!options.badProof) expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+      if (!options.canceled) expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+      if (options.unavailable) {
+        expect(result.stderr).toContain("has not enabled automatic Google authorization");
+        expect(service.calls).toEqual([path]);
+      }
     },
   );
 
@@ -296,25 +325,71 @@ describe("Google authorization and the original risk command", () => {
     },
   );
 
-  it("rejects an invalid exchange code without saving or starting a query", async () => {
-    const service = api({ badCode: true });
-    const result = await run();
-    expect(result.exit).toBe(3);
-    expect(result.stderr).toContain("NetRiskScan rejected the authorization proof");
-    expect(result.stderr).not.toContain(JSON.parse(service.exchangeBodies[0]).authorizationCode);
-    expect(credentials.save).not.toHaveBeenCalled();
-    expect(service.riskHeaders).toHaveLength(0);
-  });
+  it.each([{ badCode: true }, { badProof: true }])(
+    "rejects invalid exchange proof (%j)",
+    async (options) => {
+      const service = api(options);
+      const result = await run();
+      expect(result.exit).toBe(3);
+      expect(result.stderr).toContain("NetRiskScan rejected the authorization proof");
+      expect(result.stderr).not.toContain(JSON.parse(service.exchangeBodies[0]).authorizationCode);
+      expect(credentials.save).not.toHaveBeenCalled();
+      expect(service.riskHeaders).toHaveLength(0);
+    },
+  );
 
-  it("reports an invalid explicit key without triggering a browser or using another key", async () => {
-    savedKey = "stored_key";
-    const service = api({ firstRiskError: "invalid_api_key" });
-    const result = await run("--api-key", "explicit_bad_key", "--json");
-    expect(result.exit).toBe(3);
-    expect(JSON.parse(result.stdout)).toMatchObject({
-      error: { code: "invalid_api_key", action: expect.stringContaining("auth login") },
-    });
-    expect(service.riskHeaders).toEqual(["Bearer explicit_bad_key"]);
-    expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+  it.each(["api_key_invalid", "invalid_api_key"])(
+    "reports %s without triggering a browser or using another key",
+    async (code) => {
+      savedKey = "stored_key";
+      const service = api({ firstRiskError: code });
+      const result = await run("--api-key", "explicit_bad_key", "--json");
+      expect(result.exit).toBe(3);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        error: { code, action: expect.stringContaining("auth login") },
+      });
+      expect(service.riskHeaders).toEqual(["Bearer explicit_bad_key"]);
+      expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["quota_exceeded", 429, 5],
+    ["subscription_required", 403, 3],
+  ] as const)(
+    "reports %s without initiating Google authorization",
+    async (code, riskStatus, exit) => {
+      savedKey = "stored_key";
+      const service = api({ firstRiskError: code, riskStatus });
+      const result = await run("--json");
+      expect(result.exit).toBe(exit);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        error: { code, upgradeUrl: expect.any(String) },
+      });
+      expect(service.riskHeaders).toEqual(["Bearer stored_key"]);
+      expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+    },
+  );
+
+  it("resumes all original batch inputs in order using one authorization and JSONL", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "netriskscan-batch-"));
+    try {
+      const file = join(directory, "inputs.txt");
+      await writeFile(file, "8.8.8.8\n1.1.1.1\n8.8.8.8\n", "utf8");
+      const service = api();
+      const result = await runCommand("batch", file, "--jsonl", "--concurrency", "2");
+      expect(result.exit).toBe(0);
+      expect(
+        result.stdout
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      ).toEqual(["8.8.8.8", "1.1.1.1", "8.8.8.8"].map((ip) => ({ ip, ok: true, result: risk })));
+      expect(service.riskHeaders).toEqual(Array(3).fill(`Bearer ${key}`));
+      expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
+      expect(result.stdout + result.stderr).not.toContain(key);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

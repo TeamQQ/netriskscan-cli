@@ -11,8 +11,13 @@ import {
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
 import { DEFAULT_BASE_URL } from "../client/NetRiskScanClient.js";
+import { redactApiKey } from "../client/headers.js";
 import { CliError } from "../output/errors.js";
-import { AUTHORIZATION_PAGE, openAuthorizationBrowser, WEB_PAGES } from "../utils/browser.js";
+import {
+  LOOPBACK_AUTHORIZATION_PAGE,
+  openAuthorizationBrowser,
+  WEB_PAGES,
+} from "../utils/browser.js";
 import {
   authorizationStorage,
   credentials,
@@ -20,21 +25,24 @@ import {
 } from "../utils/credentials.js";
 import { ExitCode } from "../utils/exitCode.js";
 import { CLI_ID, getInstallationId } from "../utils/installation.js";
+import { listenForAuthorization, OAUTH_TOKEN } from "./oauthCallback.js";
 
-const AUTHORIZATION_PATH = "/v1/cli/authorization";
+const AUTHORIZATION_PATH = "/v1/cli/authorization/loopback";
 const AUTHORIZATION_LIFETIME_MS = 10 * 60_000;
-const POLL_INTERVAL_MS = 5_000;
-const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const generateRsa = promisify(generateKeyPair);
 
-interface PendingAuthorization {
+interface AuthorizationTransaction {
   transactionId: string;
   installationId: string;
   state: string;
   codeVerifier: string;
   privateKey: string;
   deadline: number;
-  authorizationCode?: string;
+}
+
+interface PendingAuthorization extends AuthorizationTransaction {
+  flow: "loopback";
+  authorizationCode: string;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -65,7 +73,9 @@ function checkedExpiry(value: unknown, deadline: number): number {
   return earliest;
 }
 
-async function pendingAuthorization(installationId: string): Promise<PendingAuthorization> {
+async function pendingAuthorization(
+  installationId: string,
+): Promise<PendingAuthorization | undefined> {
   const saved = await authorizationStorage.read();
   if (saved) {
     let data: unknown;
@@ -80,29 +90,33 @@ async function pendingAuthorization(installationId: string): Promise<PendingAuth
     if (data && typeof data === "object") {
       const pending = data as Partial<PendingAuthorization>;
       if (
+        pending.flow === "loopback" &&
         pending.installationId === installationId &&
         typeof pending.deadline === "number" &&
         pending.deadline > Date.now() &&
         typeof pending.transactionId === "string" &&
         CLI_ID.test(pending.transactionId) &&
         typeof pending.state === "string" &&
-        TOKEN.test(pending.state) &&
+        OAUTH_TOKEN.test(pending.state) &&
         typeof pending.codeVerifier === "string" &&
-        TOKEN.test(pending.codeVerifier) &&
+        OAUTH_TOKEN.test(pending.codeVerifier) &&
         typeof pending.privateKey === "string" &&
-        (pending.authorizationCode === undefined || TOKEN.test(pending.authorizationCode))
+        typeof pending.authorizationCode === "string" &&
+        OAUTH_TOKEN.test(pending.authorizationCode)
       ) {
         return pending as PendingAuthorization;
       }
     }
   }
+}
 
+async function newTransaction(installationId: string): Promise<AuthorizationTransaction> {
   const { privateKey } = await generateRsa("rsa", {
     modulusLength: 2048,
     privateKeyEncoding: { type: "pkcs8", format: "der" },
     publicKeyEncoding: { type: "spki", format: "der" },
   });
-  const pending: PendingAuthorization = {
+  const transaction = {
     transactionId: randomUUID().replaceAll("-", ""),
     installationId,
     state: randomBytes(32).toString("base64url"),
@@ -111,8 +125,7 @@ async function pendingAuthorization(installationId: string): Promise<PendingAuth
     deadline: Date.now() + AUTHORIZATION_LIFETIME_MS,
   };
   privateKey.fill(0);
-  await persist(pending);
-  return pending;
+  return transaction;
 }
 
 async function persist(pending: PendingAuthorization): Promise<void> {
@@ -135,8 +148,7 @@ async function post(
   body: object,
   deadline: number,
   signal: AbortSignal,
-  polling = false,
-): Promise<{ data: JsonObject; delay?: number }> {
+): Promise<JsonObject> {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     const remaining = deadline - Date.now();
@@ -155,7 +167,7 @@ async function post(
         signal: controller.signal,
         body: JSON.stringify(body),
       });
-      if (response.status === 204 && path.endsWith("/acknowledge")) return { data: {} };
+      if (response.status === 204 && path.endsWith("/acknowledge")) return {};
       const parsed: unknown = await response.json();
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
         data = parsed as JsonObject;
@@ -166,15 +178,10 @@ async function post(
       signal.removeEventListener("abort", abort);
     }
     signal.throwIfAborted();
-    if (response?.ok && data && !path.endsWith("/acknowledge")) return { data };
+    if (response?.ok && data && !path.endsWith("/acknowledge")) return data;
     const status = response?.status;
     const seconds = Number(response?.headers.get("retry-after") ?? 0);
-    const backoff = Math.max(
-      polling ? POLL_INTERVAL_MS : 1_000,
-      Number.isFinite(seconds) ? seconds * 1000 : 0,
-    );
-    if (polling && (status === 429 || status === 503 || !response))
-      return { data: {}, delay: backoff };
+    const backoff = Math.max(1_000, Number.isFinite(seconds) ? seconds * 1000 : 0);
     if (attempt < 2 && (status === 429 || status === 503 || !response || (response?.ok && !data))) {
       await pause(backoff, deadline, signal);
       continue;
@@ -186,7 +193,12 @@ async function post(
         ExitCode.ApiError,
       );
     const code = (data?.error as { code?: unknown } | undefined)?.code;
-    if (status === 410) throw expired();
+    if (path === AUTHORIZATION_PATH && (status === 404 || status === 405 || status === 501))
+      throw authError(
+        "loopback_authorization_unavailable",
+        "NetRiskScan has not enabled automatic Google authorization for the CLI.",
+      );
+    if (status === 410 || code === "authorization_code_expired") throw expired();
     if (status === 401)
       throw authError(
         "invalid_transaction_proof",
@@ -199,7 +211,11 @@ async function post(
         WEB_PAGES.keys,
       );
     }
-    if (code === "already_delivered" || code === "key_unavailable") {
+    if (
+      code === "already_delivered" ||
+      code === "key_unavailable" ||
+      code === "authorization_code_used"
+    ) {
       throw authError(
         code,
         "This authorization cannot deliver a key. Check your local credentials and the Developer Console.",
@@ -207,7 +223,10 @@ async function post(
       );
     }
     if (code === "account_not_active")
-      throw authError(code, "An active, verified developer account is required.");
+      throw authError(
+        code,
+        "The Developer account associated with your Google sign-in is inactive.",
+      );
     if (status === 429 || status === 503) {
       throw new CliError(
         "authorization_unavailable",
@@ -219,58 +238,18 @@ async function post(
   }
 }
 
-function validatedBrowserUrl(data: JsonObject, pending: PendingAuthorization): string {
+function validatedBrowserUrl(data: JsonObject, pending: AuthorizationTransaction): string {
   const { transactionId, state } = pending;
-  const hash = `#transactionId=${transactionId}&state=${state}&purpose=authorization`;
-  const confirmation = createHash("sha256").update(state).digest("hex").slice(0, 8).toUpperCase();
+  const hash = `#transactionId=${transactionId}&state=${state}`;
   if (
+    data.flow !== "loopback" ||
     data.transactionId !== transactionId ||
-    data.browserUrl !== AUTHORIZATION_PAGE + hash ||
-    data.confirmationCode !== confirmation ||
-    data.intervalSeconds !== POLL_INTERVAL_MS / 1000
+    data.browserUrl !== LOOPBACK_AUTHORIZATION_PAGE + hash ||
+    "confirmationCode" in data
   ) {
     throw invalidResponse();
   }
   return data.browserUrl;
-}
-
-async function pollForCode(
-  path: string,
-  pending: PendingAuthorization,
-  signal: AbortSignal,
-): Promise<string> {
-  let delay = POLL_INTERVAL_MS;
-  while (true) {
-    await pause(delay, pending.deadline, signal);
-    const result = await post(
-      `${path}/poll`,
-      { codeVerifier: pending.codeVerifier },
-      pending.deadline,
-      signal,
-      true,
-    );
-    if (result.delay !== undefined) {
-      delay = result.delay;
-      continue;
-    }
-    delay = POLL_INTERVAL_MS;
-    const { status, authorizationCode, expiresAt } = result.data;
-    pending.deadline = checkedExpiry(expiresAt, pending.deadline);
-    if (
-      status === "authorized" &&
-      typeof authorizationCode === "string" &&
-      TOKEN.test(authorizationCode)
-    )
-      return authorizationCode;
-    if (status === "issued" || status === "delivered") {
-      throw authError(
-        "already_delivered",
-        "The transaction has already exchanged its code. Check your stored key or manage it in the Developer Console.",
-        WEB_PAGES.keys,
-      );
-    }
-    if (status !== "pending" || authorizationCode !== null) throw invalidResponse();
-  }
 }
 
 function decryptKey(data: JsonObject, privateKey: ReturnType<typeof createPrivateKey>): string {
@@ -303,56 +282,80 @@ function decryptKey(data: JsonObject, privateKey: ReturnType<typeof createPrivat
   }
 }
 
-export async function authorizeGoogle(): Promise<string> {
+async function beginAuthorization(
+  installationId: string,
+  signal: AbortSignal,
+): Promise<PendingAuthorization> {
+  const transaction = await newTransaction(installationId);
+  signal.throwIfAborted();
+  const callback = await listenForAuthorization(transaction.state);
+  try {
+    const { transactionId, state, codeVerifier, privateKey } = transaction;
+    const data = await post(
+      AUTHORIZATION_PATH,
+      {
+        transactionId,
+        installationId,
+        state,
+        redirectUri: callback.redirectUri,
+        codeChallenge: createHash("sha256").update(codeVerifier).digest("base64url"),
+        publicKey: createPublicKey(importPrivateKey(privateKey))
+          .export({ type: "spki", format: "der" })
+          .toString("base64"),
+      },
+      transaction.deadline,
+      signal,
+    );
+    const url = validatedBrowserUrl(data, transaction);
+    const deadline = checkedExpiry(data.expiresAt, transaction.deadline);
+    process.stderr.write(
+      "Complete Google sign-in in your browser. Waiting for the local callback…\n",
+    );
+    if (!(await openAuthorizationBrowser(url).catch(() => false)))
+      process.stderr.write(`Open this authorization URL in a browser on this computer:\n${url}\n`);
+    const authorizationCode = await callback.wait(deadline, signal);
+    return { ...transaction, flow: "loopback", deadline, authorizationCode };
+  } finally {
+    callback.close();
+  }
+}
+
+function importPrivateKey(value: string) {
+  const bytes = Buffer.from(value, "base64");
+  try {
+    return createPrivateKey({ key: bytes, type: "pkcs8", format: "der" });
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+export async function authorizeGoogle(machineOutput = false): Promise<string> {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   process.once("SIGINT", cancel);
   try {
-    const pending = await pendingAuthorization(await getInstallationId());
-    const privateKey = createPrivateKey({
-      key: Buffer.from(pending.privateKey, "base64"),
-      type: "pkcs8",
-      format: "der",
-    });
-    const path = `${AUTHORIZATION_PATH}/${pending.transactionId}`;
-    if (!pending.authorizationCode) {
-      const { data } = await post(
-        AUTHORIZATION_PATH,
-        {
-          transactionId: pending.transactionId,
-          installationId: pending.installationId,
-          state: pending.state,
-          codeChallenge: createHash("sha256").update(pending.codeVerifier).digest("base64url"),
-          publicKey: createPublicKey(privateKey)
-            .export({ type: "spki", format: "der" })
-            .toString("base64"),
-        },
-        pending.deadline,
-        controller.signal,
-      );
-      const url = validatedBrowserUrl(data, pending);
-      pending.deadline = checkedExpiry(data.expiresAt, pending.deadline);
-      process.stderr.write(
-        `NetRiskScan Google sign-in\nConfirmation code: ${data.confirmationCode}\n`,
-      );
-      if (!(await openAuthorizationBrowser(url).catch(() => false))) {
-        process.stderr.write(`Open this authorization page on a device with a browser:\n${url}\n`);
-      }
-      process.stderr.write(
-        "Continue with Google and enter the confirmation code in the browser. Waiting for approval…\n",
-      );
-      pending.authorizationCode = await pollForCode(path, pending, controller.signal);
+    const installationId = await getInstallationId();
+    let pending = await pendingAuthorization(installationId);
+    if (!pending) {
+      pending = await beginAuthorization(installationId, controller.signal);
       await persist(pending);
     }
+    const path = `${AUTHORIZATION_PATH}/${pending.transactionId}`;
     const proof = {
       codeVerifier: pending.codeVerifier,
       authorizationCode: pending.authorizationCode,
     };
-    const { data } = await post(`${path}/exchange`, proof, pending.deadline, controller.signal);
+    const data = await post(`${path}/exchange`, proof, pending.deadline, controller.signal);
+    const email = data.accountEmail;
+    if (
+      typeof email !== "string" ||
+      email.length > 254 ||
+      !/^[^\s\p{C}@]+@[^\s\p{C}@]+$/u.test(email)
+    )
+      throw invalidResponse();
     pending.deadline = checkedExpiry(data.expiresAt, pending.deadline);
-    const key = decryptKey(data, privateKey);
+    const key = decryptKey(data, importPrivateKey(pending.privateKey));
     await credentials.save(key);
-    process.env.NETRISKSCAN_API_KEY = key;
     try {
       const acknowledgementDeadline = Math.min(pending.deadline, Date.now() + 4_000);
       await post(`${path}/acknowledge`, proof, acknowledgementDeadline, controller.signal);
@@ -363,9 +366,11 @@ export async function authorizeGoogle(): Promise<string> {
       );
     }
     controller.signal.throwIfAborted();
-    process.stdout.write(
-      `\nNetRiskScan Authentication\n\nGoogle account : See signed-in account in the browser\nAccount status : Active\nAPI Key        : ${key}\n\nAPI Key saved successfully.\n\n`,
+    process.stderr.write(
+      `\nNetRiskScan CLI\n\nGoogle Authentication Successful\n\nAccount      : ${email}\nKey Status   : Active\nLocal Config : Saved\n`,
     );
+    if (machineOutput) process.stderr.write(`API Key      : ${redactApiKey(key)}\n`);
+    else process.stdout.write(`API Key      : ${key}\n\n`);
     return key;
   } catch (error) {
     if (controller.signal.aborted)
@@ -378,6 +383,7 @@ export async function authorizeGoogle(): Promise<string> {
         "transaction_expired",
         "invalid_transaction_proof",
         "already_delivered",
+        "authorization_code_used",
         "key_unavailable",
       ].includes(error.code)
     ) {

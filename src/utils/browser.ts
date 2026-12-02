@@ -5,7 +5,7 @@ export const WEB_PAGES = {
   plans: "https://www.netriskscan.com/pricing.html",
   billing: "https://www.netriskscan.com/developer/billing",
 } as const;
-export const AUTHORIZATION_PAGE = "https://www.netriskscan.com/developer/cli";
+export const LOOPBACK_AUTHORIZATION_PAGE = "https://www.netriskscan.com/developer/cli/loopback";
 
 export function isInteractive(machineOutput?: boolean): boolean {
   const ci = process.env.CI?.trim().toLowerCase();
@@ -25,7 +25,7 @@ export async function openBrowser(page: keyof typeof WEB_PAGES): Promise<boolean
 
 export async function openAuthorizationBrowser(url: string): Promise<boolean> {
   const destination = new URL(url);
-  if (destination.href.split("#", 1)[0] !== AUTHORIZATION_PAGE) return false;
+  if (destination.href.split("#", 1)[0] !== LOOPBACK_AUTHORIZATION_PAGE) return false;
   return launch(destination.href);
 }
 

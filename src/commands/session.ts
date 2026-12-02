@@ -77,9 +77,14 @@ export async function requireSession(options: CommandOptions, setup = true) {
       storeUnavailable = true;
     }
   }
-  const mayAuthorize = official && setup && isInteractive(options.json || options.jsonl);
+  const mayAuthorize = official && setup && isInteractive();
+  const authorizeAndResume = async () => {
+    const newKey = await authorizeGoogle(Boolean(options.json || options.jsonl));
+    process.stderr.write("Authentication completed. Resuming previous request…\n");
+    return newKey;
+  };
   const authorizedInitially = !key && mayAuthorize;
-  if (authorizedInitially) key = await authorizeGoogle();
+  if (authorizedInitially) key = await authorizeAndResume();
   if (!key) {
     const storeMessage = storeUnavailable ? " The OS credential store is unavailable." : "";
     throw new CliError(
@@ -114,7 +119,7 @@ export async function requireSession(options: CommandOptions, setup = true) {
           (error.code !== "api_key_required" && error.code !== "api_key_expired")
         )
           throw error;
-        replacement ??= authorizeGoogle().then((newKey) => {
+        replacement ??= authorizeAndResume().then((newKey) => {
           if (supplied) {
             process.stderr.write(
               "Update the API key supplied by your shell or command for future invocations.\n",
