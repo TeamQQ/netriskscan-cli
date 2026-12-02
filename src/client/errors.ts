@@ -99,6 +99,7 @@ export class NetRiskScanConfigError extends NetRiskScanError {
 export interface NetRiskScanApiErrorOptions {
   status: number;
   code: string;
+  apiKeyExpired?: boolean;
   requestId?: string;
   retryAfter?: number;
   anonymousUsage?: AnonymousLimitInfo;
@@ -110,6 +111,7 @@ export interface NetRiskScanApiErrorOptions {
 export class NetRiskScanApiError extends NetRiskScanError {
   readonly status: number;
   readonly code: string;
+  readonly apiKeyExpired?: boolean;
   readonly requestId?: string;
   readonly retryAfter?: number;
   /** Present when the server reported anonymous-trial allowance alongside the error. */
@@ -122,6 +124,7 @@ export class NetRiskScanApiError extends NetRiskScanError {
     this.name = "NetRiskScanApiError";
     this.status = options.status;
     this.code = options.code;
+    if (options.apiKeyExpired) this.apiKeyExpired = true;
     this.requestId = options.requestId;
     this.retryAfter = options.retryAfter;
     this.anonymousUsage = options.anonymousUsage;

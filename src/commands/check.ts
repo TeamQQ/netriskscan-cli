@@ -122,7 +122,7 @@ async function runCheck(ip: string, options: CheckOptions): Promise<void> {
       if (options.verbose) {
         renderVerboseMeta(meta);
       }
-      if (isOfficialApi(options)) await warnAboutQuota(session.key, meta.quota);
+      if (isOfficialApi(options)) await warnAboutQuota(session.quotaWarningIdentity, meta.quota);
     }
 
     process.exitCode = evaluateCiPolicy(data, options);

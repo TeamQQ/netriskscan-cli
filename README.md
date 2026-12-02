@@ -37,8 +37,8 @@ With a valid configured key, the lookup runs immediately. When an interactive
 command's environment key is rejected, the CLI tries the key saved in the OS
 credential store. If no local key works and automatic Google sign-in is available,
 the CLI opens your browser. After sign-in returns to the CLI on `127.0.0.1`, the
-CLI resumes the query if a key is available. Automatic issuance is reserved for
-accounts without an active key.
+CLI resumes the query with temporary access if the account has an active key
+that allows the operation.
 
 The loopback endpoint requires the current NetRiskScan service. With an existing key
 you can continue using the CLI on a headless device or against an older deployment.
@@ -161,8 +161,9 @@ recoverable authentication error (`invalid_api_key`, `api_key_invalid`,
 - If the environment key is rejected, the CLI tries the key in the OS credential
   store. If it works, the command continues without opening Google sign-in.
 - If neither key works, the CLI clears any rejected CLI-managed key and opens
-  Google sign-in once. It uses the available key to retry the original request
-  with all original flags and arguments preserved.
+  Google sign-in once. The server randomly selects an eligible key on that account
+  and grants access for up to 15 minutes. The CLI keeps the token in memory and
+  retries the original request with its flags, arguments, and output format.
 - If the environment key is stale, unset or update `NETRISKSCAN_API_KEY` to skip
   the failed attempt on later commands.
 - Explicit `--api-key`, non-interactive/CI terminals, quota exhaustion
@@ -875,6 +876,7 @@ Endpoints called by the CLI:
 
 The CLI sends `transactionId`, `installationId`, `state`, `redirectUri`,
 `codeChallenge` (S256), and `publicKey` (base64 DER SPKI) in the start request.
+Query commands add `operation: "check"` or `operation: "usage"`.
 The server returns `flow: "loopback"`, `transactionId`, `expiresAt`, and the
 `https://www.netriskscan.com/developer/cli/loopback` browser URL
 with `#transactionId=<id>&state=<state>`. The registered redirect URI uses an
@@ -885,8 +887,12 @@ account and redirects to the registered URI with `state` and a one-time `code`
 (32 bytes encoded as base64url). It can instead return `state` and an OAuth
 `error` such as `access_denied`. The CLI exchanges the code by posting
 `{ codeVerifier, authorizationCode }` to `/v1/cli/authorization/loopback/{id}/exchange`.
-The server verifies the PKCE proof, expiry, and code use. If the account has no
-active key, it can issue an installation-bound key. An `issued` response contains
+The server verifies the PKCE proof, expiry, and code use. Query authorization
+returns `access_token` with `accessToken` and `accessTokenExpiresAt`. The token
+inherits the selected key's scopes and the account's quota. If the account has
+no eligible key, the CLI reports the authorization error. For requests without
+`operation`, the server can issue an installation-bound key when the account
+has no active key. An `issued` response contains
 `accountEmail`, `keyId`, `encryptedApiKey` (base64), `encryption: "RSA-OAEP-256"`,
 and `expiresAt`. An `existing` response identifies an active account key and carries
 no ciphertext. The code is redeemable once. After saving or finding the matching
@@ -941,8 +947,8 @@ Yes - `netriskscan check <ip> --json` prints the raw API response, and
 
 ### Does NetRiskScan CLI work without an API key?
 
-The CLI can obtain a key through [interactive Google authorization](#getting-an-api-key)
-using the loopback service. For unattended runs, set
+Interactive Google authorization gives query commands temporary access when the
+account has an eligible key. For unattended runs, set
 `NETRISKSCAN_API_KEY` before running the command.
 
 ## Official resources

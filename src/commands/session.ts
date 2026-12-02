@@ -15,7 +15,7 @@ import {
 } from "../utils/credentials.js";
 import { resolveBaseUrl } from "../utils/env.js";
 import { ExitCode } from "../utils/exitCode.js";
-import { authorizeGoogle } from "./googleAuthorization.js";
+import { authorizeGoogle, type AuthorizationOperation } from "./googleAuthorization.js";
 
 export type AuthState =
   | "Unauthenticated"
@@ -99,10 +99,15 @@ function failureAuthState(error: unknown): AuthState {
   return "AuthenticationFailed";
 }
 
-export async function requireSession(options: CommandOptions, setup = true) {
+export async function requireSession(
+  options: CommandOptions,
+  setup = true,
+  authorizationOperation: AuthorizationOperation = "check",
+) {
   const supplied = suppliedKey(options.apiKey);
   const official = isOfficialApi(options);
   let key = supplied?.key;
+  let temporaryKeyId: string | undefined;
   let keySource: KeySource | undefined = supplied?.source;
   let storeUnavailable = false;
   if (!key && official) {
@@ -122,7 +127,9 @@ export async function requireSession(options: CommandOptions, setup = true) {
   if (!key && mayAuthorize) {
     state = "Authenticating";
     try {
-      key = await authorizeGoogle({ machineOutput });
+      const authorized = await authorizeGoogle({ machineOutput, operation: authorizationOperation });
+      key = typeof authorized === "string" ? authorized : authorized.accessToken;
+      if (typeof authorized !== "string") temporaryKeyId = authorized.keyId;
       process.stderr.write("Authentication completed. Resuming previous request…\n");
       keySource = "oauth_recovery";
       state = "Authenticated";
@@ -161,6 +168,9 @@ export async function requireSession(options: CommandOptions, setup = true) {
     get keySource(): KeySource {
       return selectedSource;
     },
+    get quotaWarningIdentity() {
+      return temporaryKeyId ? `cli-key:${temporaryKeyId}` : selectedKey;
+    },
     get client() {
       return client;
     },
@@ -178,11 +188,11 @@ export async function requireSession(options: CommandOptions, setup = true) {
           state = "QuotaExceeded";
           throw error;
         }
-        if (isAccountRestrictedError(error.code)) {
+        if (!error.apiKeyExpired && isAccountRestrictedError(error.code)) {
           state = "AccountRestricted";
           throw error;
         }
-        if (!isRecoverableAuthError(error.status, error.code)) {
+        if (!error.apiKeyExpired && !isRecoverableAuthError(error.status, error.code)) {
           throw error;
         }
         if (replacement) {
@@ -236,19 +246,23 @@ export async function requireSession(options: CommandOptions, setup = true) {
               process.stderr.write(
                 "\nThe NetRiskScan API key in NETRISKSCAN_API_KEY is no longer valid.\n\n",
               );
-            } else if (error.code === "api_key_expired") {
+            } else if (error.apiKeyExpired || error.code === "api_key_expired") {
               process.stderr.write("\nYour saved NetRiskScan API key has expired.\n\n");
             } else {
               process.stderr.write("\nYour saved NetRiskScan API key is no longer valid.\n\n");
             }
-            const newKey = await authorizeGoogle({ machineOutput });
+            const authorized = await authorizeGoogle({ machineOutput, operation: authorizationOperation });
+            const newKey = typeof authorized === "string" ? authorized : authorized.accessToken;
+            if (typeof authorized !== "string") temporaryKeyId = authorized.keyId;
             state = "Authenticated";
             selectedKey = newKey;
             selectedSource = "oauth_recovery";
             client = createClient(newKey, options);
             if (supplied?.source === "environment") {
               process.stderr.write(
-                "NETRISKSCAN_API_KEY in your environment is invalid or expired. Unset or update it so future commands use the newly saved key.\n",
+                temporaryKeyId
+                  ? "Unset or update NETRISKSCAN_API_KEY to avoid retrying the stale key on future commands.\n"
+                  : "NETRISKSCAN_API_KEY in your environment is invalid or expired. Unset or update it so future commands use the newly saved key.\n",
               );
             }
             process.stderr.write(`\n${context?.resumeMessage ?? "Resuming previous request…"}\n\n`);

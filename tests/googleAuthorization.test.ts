@@ -86,10 +86,16 @@ interface FixtureOptions {
   expire?: boolean;
   loseFirstExchangeResponse?: boolean;
   existing?: boolean;
+  temporaryAccess?: boolean;
+  exchangeError?: "scope_not_allowed" | "no_active_api_key";
+  storeUnavailable?: boolean;
   firstRiskError?: string;
   riskStatus?: number;
+  riskKeyExpired?: boolean;
   repeatRiskError?: boolean;
 }
+
+const accessToken = `nrs_cli_${"t".repeat(120)}`;
 
 function api(options: FixtureOptions = {}) {
   const calls: string[] = [];
@@ -110,7 +116,7 @@ function api(options: FixtureOptions = {}) {
       if (options.firstRiskError && (riskHeaders.length === 1 || options.repeatRiskError)) {
         return mockResponse(options.riskStatus ?? 401, {
           error: { code: options.firstRiskError, message: "Access refused." },
-        });
+        }, options.riskKeyExpired ? { "X-NetRiskScan-Key-Expired": "true" } : undefined);
       }
       return mockResponse(200, risk);
     }
@@ -148,12 +154,17 @@ function api(options: FixtureOptions = {}) {
     expect(body.authorizationCode).toBe(code);
     if (route.endsWith("/exchange")) {
       exchangeBodies.push(String(init.body));
-      expect(Buffer.from(pending ?? []).toString("utf8")).toContain(code);
+      if (!options.storeUnavailable) expect(Buffer.from(pending ?? []).toString("utf8")).toContain(code);
       if (options.badCode || options.badProof) {
         return mockResponse(401, { error: { code: "invalid_transaction_proof", message: code } });
       }
       if (codeUsed) return mockResponse(409, { error: { code: "authorization_code_used" } });
       codeUsed = true;
+      if (options.exchangeError) return mockResponse(403, { error: { code: options.exchangeError } });
+      if (options.temporaryAccess) return mockResponse(200, {
+        status: "access_token", accountEmail: "fixture@example.com", keyId,
+        encryptedApiKey: null, encryption: null, expiresAt, accessToken, accessTokenExpiresAt: expiresAt,
+      });
       if (options.existing) return mockResponse(200, {
         status: "existing", accountEmail: "fixture@example.com", keyId, encryptedApiKey: null, encryption: null, expiresAt,
       });
@@ -181,7 +192,7 @@ function api(options: FixtureOptions = {}) {
       });
     }
     expect(route.endsWith("/acknowledge")).toBe(true);
-    expect(savedKey).toBe(key);
+    expect(savedKey).toBe(options.temporaryAccess ? null : key);
     return new Response(null, { status: 204 });
   });
   const launcher = vi.mocked(openAuthorizationBrowser);
@@ -205,6 +216,8 @@ function api(options: FixtureOptions = {}) {
   vi.stubGlobal("fetch", fetch);
   return {
     calls,
+    code,
+    get operation() { return start.operation; },
     riskHeaders,
     exchangeBodies,
     get browserResult() { return browserResult; },
@@ -239,6 +252,53 @@ async function runCommand(...args: string[]) {
 const run = (...extra: string[]) => runCommand("check", "8.8.8.8", ...extra);
 
 describe("Google authorization and the original risk command", () => {
+  it.each([
+    { firstRiskError: "invalid_api_key" },
+    { firstRiskError: "api_key_disabled", riskStatus: 403, riskKeyExpired: true },
+  ])("resumes the original JSON query with temporary access after a stale environment key (%j)", async (failure) => {
+    const stale = "nrs_live_stale_fixture";
+    vi.stubEnv("NETRISKSCAN_API_KEY", stale);
+    const service = api({ temporaryAccess: true, ...failure });
+    const result = await run("--json", "--fail-below", "90");
+    expect(result.exit).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(risk);
+    expect(service.operation).toBe("check");
+    expect(service.riskHeaders).toEqual([`Bearer ${stale}`, `Bearer ${accessToken}`]);
+    expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
+    expect(credentials.save).not.toHaveBeenCalled();
+    expect(pending).toBeNull();
+    for (const secret of [accessToken, service.code]) {
+      expect(result.stdout).not.toContain(secret);
+      expect(result.stderr).not.toContain(secret);
+    }
+  });
+
+  it("can use temporary access when the OS keyring is unavailable", async () => {
+    const unavailable = new CredentialStoreUnavailable();
+    vi.mocked(credentials.read).mockRejectedValue(unavailable);
+    vi.mocked(authorizationStorage.read).mockRejectedValue(unavailable);
+    vi.mocked(authorizationStorage.save).mockRejectedValue(unavailable);
+    const service = api({ temporaryAccess: true, storeUnavailable: true });
+    const result = await run("--json");
+    expect(result.exit).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(risk);
+    expect(service.riskHeaders).toEqual([`Bearer ${accessToken}`]);
+    expect(credentials.save).not.toHaveBeenCalled();
+  });
+
+  it.each(["scope_not_allowed", "no_active_api_key"] as const)(
+    "reports %s without retrying the query or creating a key",
+    async (exchangeError) => {
+      const service = api({ exchangeError });
+      const result = await run("--json");
+      expect(result.exit).toBe(3);
+      expect(JSON.parse(result.stdout).error.code).toBe(exchangeError);
+      expect(service.riskHeaders).toHaveLength(0);
+      expect(credentials.save).not.toHaveBeenCalled();
+      expect(pending).toBeNull();
+    },
+  );
+
   it("waits for the loopback callback, saves the key before querying, then reuses it", async () => {
     const service = api({ badState: true });
     const first = await run("--fail-below", "90");

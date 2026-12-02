@@ -42,6 +42,7 @@ interface AuthorizationTransaction {
 
 interface PendingAuthorization extends AuthorizationTransaction {
   flow: "loopback";
+  operation?: AuthorizationOperation;
   authorizationCode: string;
   delivery?: JsonObject;
 }
@@ -76,6 +77,7 @@ function checkedExpiry(value: unknown, deadline: number): number {
 
 async function pendingAuthorization(
   installationId: string,
+  operation?: AuthorizationOperation,
 ): Promise<PendingAuthorization | undefined> {
   const saved = await authorizationStorage.read();
   if (saved) {
@@ -93,6 +95,7 @@ async function pendingAuthorization(
       if (
         pending.flow === "loopback" &&
         pending.installationId === installationId &&
+        (pending.operation === operation || (pending.operation === undefined && pending.delivery?.status === "issued")) &&
         typeof pending.deadline === "number" &&
         pending.deadline > Date.now() &&
         typeof pending.transactionId === "string" &&
@@ -228,6 +231,10 @@ async function post(
         code,
         "The Developer account associated with your Google sign-in is inactive.",
       );
+    if (code === "scope_not_allowed")
+      throw authError(code, "No active API key on this account allows the requested operation.", WEB_PAGES.keys);
+    if (code === "no_active_api_key")
+      throw authError(code, "Create an API key in the Developer Console to authorize this operation.", WEB_PAGES.keys);
     if (status === 429 || status === 503) {
       throw new CliError(
         "authorization_unavailable",
@@ -287,6 +294,7 @@ function decryptKey(data: JsonObject, privateKey: ReturnType<typeof createPrivat
 async function beginAuthorization(
   installationId: string,
   signal: AbortSignal,
+  operation?: AuthorizationOperation,
 ) {
   const transaction = await newTransaction(installationId);
   signal.throwIfAborted();
@@ -299,6 +307,7 @@ async function beginAuthorization(
         transactionId,
         installationId,
         state,
+        operation,
         redirectUri: callback.redirectUri,
         codeChallenge: createHash("sha256").update(codeVerifier).digest("base64url"),
         publicKey: createPublicKey(importPrivateKey(privateKey))
@@ -319,7 +328,7 @@ async function beginAuthorization(
       );
     }
     const authorizationCode = await callback.wait(deadline, signal);
-    const pending: PendingAuthorization = { ...transaction, flow: "loopback", deadline, authorizationCode };
+    const pending: PendingAuthorization = { ...transaction, flow: "loopback", deadline, authorizationCode, operation };
     return { pending, callback };
   } catch (error) {
     callback.finish(false);
@@ -339,21 +348,30 @@ function importPrivateKey(value: string) {
 
 export interface AuthorizeGoogleOptions {
   machineOutput?: boolean;
+  operation?: AuthorizationOperation;
 }
 
-export async function authorizeGoogle(options: AuthorizeGoogleOptions = {}): Promise<string> {
+export type AuthorizationOperation = "check" | "usage";
+export type GoogleCredential = string | { accessToken: string; keyId: string };
+
+export async function authorizeGoogle(options: AuthorizeGoogleOptions = {}): Promise<GoogleCredential> {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   process.once("SIGINT", cancel);
   let callback: Awaited<ReturnType<typeof listenForAuthorization>> | undefined;
   try {
     const installationId = await getInstallationId();
-    let pending = await pendingAuthorization(installationId);
+    let pending = await pendingAuthorization(installationId, options.operation).catch((error: unknown) => {
+      if (!(options.operation && error instanceof CredentialStoreUnavailable)) throw error;
+      return undefined;
+    });
     if (!pending) {
-      const started = await beginAuthorization(installationId, controller.signal);
+      const started = await beginAuthorization(installationId, controller.signal, options.operation);
       pending = started.pending;
       callback = started.callback;
-      await persist(pending);
+      await persist(pending).catch((error: unknown) => {
+        if (!(options.operation && error instanceof CredentialStoreUnavailable)) throw error;
+      });
     }
     const path = `${AUTHORIZATION_PATH}/${pending.transactionId}`;
     const proof = {
@@ -370,8 +388,15 @@ export async function authorizeGoogle(options: AuthorizeGoogleOptions = {}): Pro
     )
       throw invalidResponse();
     pending.deadline = checkedExpiry(data.expiresAt, pending.deadline);
-    let key: string;
-    if (data.status === "existing") {
+    let credential: GoogleCredential;
+    if (data.status === "access_token") {
+      const { keyId, accessToken } = data;
+      if (!options.operation || typeof keyId !== "string" || !/^[a-f0-9]{8}$/.test(keyId) ||
+          typeof accessToken !== "string" || !/^nrs_cli_[A-Za-z0-9_-]{80,504}$/.test(accessToken) ||
+          data.encryptedApiKey !== null || data.encryption !== null) throw invalidResponse();
+      checkedExpiry(data.accessTokenExpiresAt, Infinity);
+      credential = { accessToken, keyId };
+    } else if (data.status === "existing") {
       const saved = await credentials.read();
       const keyId = data.keyId;
       if (typeof keyId !== "string" || !/^[a-f0-9]{8}$/.test(keyId) ||
@@ -383,25 +408,26 @@ export async function authorizeGoogle(options: AuthorizeGoogleOptions = {}): Pro
           WEB_PAGES.keys,
         );
       }
-      key = saved;
+      credential = saved;
     } else {
       if (data.status !== "issued") throw invalidResponse();
-      key = decryptKey(data, importPrivateKey(pending.privateKey));
+      credential = decryptKey(data, importPrivateKey(pending.privateKey));
       if (!pending.delivery) {
         // If the OS key write fails, resume from the ciphertext already delivered to this CLI.
         pending.delivery = data;
         await persist(pending);
       }
-      await credentials.save(key);
+      await credentials.save(credential);
     }
-    callback?.finish(true);
+    const temporary = typeof credential !== "string";
+    callback?.finish(true, temporary);
     try {
       const acknowledgementDeadline = Math.min(pending.deadline, Date.now() + 4_000);
       await post(`${path}/acknowledge`, proof, acknowledgementDeadline, controller.signal);
       await authorizationStorage.remove();
     } catch {
       process.stderr.write(
-        "Your API key is saved. The authorization transaction will expire automatically.\n",
+        "The authorization transaction will expire automatically.\n",
       );
     }
     controller.signal.throwIfAborted();
@@ -411,15 +437,15 @@ export async function authorizeGoogle(options: AuthorizeGoogleOptions = {}): Pro
       "✓ Google authentication successful",
       "✓ Developer account ready",
       issuedNewKey ? "✓ New API key created" : "✓ Existing API key verified",
-      "✓ API key saved successfully",
+      temporary ? "✓ Temporary Developer API access granted" : "✓ API key saved successfully",
       "",
       `Account: ${email}`,
     ];
-    if (issuedNewKey && !options.machineOutput && isInteractive()) {
-      lines.push("", `API Key: ${key}`);
+    if (issuedNewKey && typeof credential === "string" && !options.machineOutput && isInteractive()) {
+      lines.push("", `API Key: ${credential}`);
     }
     process.stderr.write(`${lines.join("\n")}\n`);
-    return key;
+    return credential;
   } catch (error) {
     if (controller.signal.aborted)
       throw authError("authorization_canceled", "Google authorization was canceled.");
@@ -435,6 +461,8 @@ export async function authorizeGoogle(options: AuthorizeGoogleOptions = {}): Pro
         "key_unavailable",
         "installation_already_authorized",
         "key_limit_reached",
+        "scope_not_allowed",
+        "no_active_api_key",
       ].includes(error.code)
     ) {
       await authorizationStorage.remove().catch(() => undefined);

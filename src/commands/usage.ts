@@ -34,7 +34,7 @@ Notes:
 }
 
 async function runUsage(options: UsageOptions): Promise<void> {
-  const session = await requireSession(options);
+  const session = await requireSession(options, true, "usage");
   const spinner = options.json
     ? undefined
     : ora({
@@ -65,7 +65,7 @@ async function runUsage(options: UsageOptions): Promise<void> {
       }
     }
     if (isOfficialApi(options))
-      await rearmQuotaWarnings(session.key, data.units, data.period.start);
+      await rearmQuotaWarnings(session.quotaWarningIdentity, data.units, data.period.start);
   } finally {
     spinner?.stop();
   }

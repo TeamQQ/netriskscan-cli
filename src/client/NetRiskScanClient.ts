@@ -165,6 +165,8 @@ export class NetRiskScanClient {
         throw new NetRiskScanApiError(this.redact(body?.error?.message ?? res.statusText), {
           status: res.status,
           code: this.redact(code),
+          apiKeyExpired: res.status === 403 && code === "api_key_disabled" &&
+            res.headers.get("x-netriskscan-key-expired") === "true",
           requestId: this.redact(body?.error?.requestId ?? responseRequestId),
           retryAfter,
           anonymousUsage: parseAnonymousLimitInfo(body),

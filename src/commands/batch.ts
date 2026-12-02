@@ -174,7 +174,7 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
     if (failure) reportFailure(failure);
     else if (blocked) reportFailure(commandFailure(blocked));
     else if (strongestQuota && isOfficialApi(options))
-      await warnAboutQuota(session.key, strongestQuota);
+      await warnAboutQuota(session.quotaWarningIdentity, strongestQuota);
   }
 
   process.exitCode = computeBatchExitCode(results);

@@ -121,12 +121,14 @@ export async function listenForAuthorization(state: string) {
         if (cancel) signal.removeEventListener("abort", cancel);
       }
     },
-    finish(success: boolean) {
+    finish(success: boolean, temporary = false) {
       if (!browserResponse || browserResponse.writableEnded) return;
       if (success) {
         browserResponse.writeHead(200).end(
           "NetRiskScan CLI Authorization Successful\n\n" +
-          "Your account has been authenticated and the CLI has an API key.\n\n" +
+          (temporary
+            ? "Your account has been authenticated and the CLI has temporary Developer API access.\n\n"
+            : "Your account has been authenticated and the CLI has an API key.\n\n") +
           "You can close this window and return to your terminal.\n",
         );
       } else {

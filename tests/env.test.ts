@@ -93,9 +93,9 @@ describe("CLI credential precedence", () => {
       vi.stubEnv("CI", "true");
       await expect(requireSession({})).rejects.toMatchObject({ code: "api_key_required" });
       expect(vi.mocked(authorizeGoogle).mock.calls).toEqual([
-        [{ machineOutput: false }],
-        [{ machineOutput: true }],
-        [{ machineOutput: true }],
+        [{ machineOutput: false, operation: "check" }],
+        [{ machineOutput: true, operation: "check" }],
+        [{ machineOutput: true, operation: "check" }],
       ]);
       expect(fetch).not.toHaveBeenCalled();
     } finally {
