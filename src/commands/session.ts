@@ -12,6 +12,7 @@ import {
   authorizationStorage,
   credentials,
   CredentialStoreUnavailable,
+  temporaryAccess,
 } from "../utils/credentials.js";
 import { resolveBaseUrl } from "../utils/env.js";
 import { ExitCode } from "../utils/exitCode.js";
@@ -28,7 +29,7 @@ export type AuthState =
   | "QuotaExceeded"
   | "AccountRestricted";
 
-export type KeySource = "argument" | "environment" | "os_credential_store" | "oauth_recovery";
+export type KeySource = "argument" | "environment" | "os_credential_store" | "os_temporary_access" | "oauth_recovery";
 
 export interface SessionRequestContext {
   resumeMessage?: string;
@@ -99,6 +100,18 @@ function failureAuthState(error: unknown): AuthState {
   return "AuthenticationFailed";
 }
 
+export async function readLocalCredential(): Promise<{ key: string; keyId?: string } | null> {
+  const temporary = await readTemporaryCredential();
+  if (temporary) return temporary;
+  const key = await credentials.read();
+  return key ? { key } : null;
+}
+
+async function readTemporaryCredential(): Promise<{ key: string; keyId: string } | null> {
+  const access = await temporaryAccess.read();
+  return access ? { key: access.accessToken, keyId: access.keyId } : null;
+}
+
 export async function requireSession(
   options: CommandOptions,
   setup = true,
@@ -112,8 +125,10 @@ export async function requireSession(
   let storeUnavailable = false;
   if (!key && official) {
     try {
-      key = (await credentials.read()) ?? undefined;
-      if (key) keySource = "os_credential_store";
+      const stored = await readLocalCredential();
+      key = stored?.key;
+      temporaryKeyId = stored?.keyId;
+      if (key) keySource = temporaryKeyId ? "os_temporary_access" : "os_credential_store";
     } catch (error) {
       if (!(error instanceof CredentialStoreUnavailable)) throw error;
       storeUnavailable = true;
@@ -154,7 +169,8 @@ export async function requireSession(
   let selectedKey = key;
   let selectedSource: KeySource = keySource;
   let client = createClient(key, options);
-  let savedFallback: Promise<string | null> | undefined;
+  let savedFallback: ReturnType<typeof readLocalCredential> | undefined;
+  let temporaryFallback: ReturnType<typeof readTemporaryCredential> | undefined;
   let recoveryAttempted = false;
   let replacement: Promise<NetRiskScanClient> | undefined;
 
@@ -188,11 +204,13 @@ export async function requireSession(
           state = "QuotaExceeded";
           throw error;
         }
-        if (!error.apiKeyExpired && isAccountRestrictedError(error.code)) {
+        const cachedAccessRejected = selectedSource === "os_temporary_access" &&
+          error.status === 403 && (error.code === "scope_not_allowed" || error.code === "api_key_disabled");
+        if (!cachedAccessRejected && !error.apiKeyExpired && isAccountRestrictedError(error.code)) {
           state = "AccountRestricted";
           throw error;
         }
-        if (!error.apiKeyExpired && !isRecoverableAuthError(error.status, error.code)) {
+        if (!cachedAccessRejected && !error.apiKeyExpired && !isRecoverableAuthError(error.status, error.code)) {
           throw error;
         }
         if (replacement) {
@@ -208,21 +226,26 @@ export async function requireSession(
         ) {
           throw error;
         }
-        if (selectedSource === "environment") {
-          savedFallback ??= credentials.read().catch((storeError: unknown) => {
+        if (selectedSource === "environment" || selectedSource === "os_credential_store") {
+          const ignoreUnavailableStore = (storeError: unknown) => {
             if (!(storeError instanceof CredentialStoreUnavailable)) throw storeError;
             return null;
-          });
-          const saved = await savedFallback;
+          };
+          const saved = selectedSource === "environment"
+            ? await (savedFallback ??= readLocalCredential().catch(ignoreUnavailableStore))
+            : await (temporaryFallback ??= readTemporaryCredential().catch(ignoreUnavailableStore));
           if (replacement || attemptedClient !== client) return this.request(operation, context);
-          if (saved && saved !== selectedKey) {
-            client = createClient(saved, options);
-            selectedKey = saved;
-            selectedSource = "os_credential_store";
+          if (saved && saved.key !== selectedKey) {
+            client = createClient(saved.key, options);
+            selectedKey = saved.key;
+            temporaryKeyId = saved.keyId;
+            selectedSource = saved.keyId ? "os_temporary_access" : "os_credential_store";
             state = "Authenticated";
-            process.stderr.write(
-              "NETRISKSCAN_API_KEY in your environment is invalid or expired. Trying the saved API key.\n",
-            );
+            if (supplied?.source === "environment") {
+              process.stderr.write(saved.keyId
+                ? "NETRISKSCAN_API_KEY is invalid or expired. Trying saved temporary access.\n"
+                : "NETRISKSCAN_API_KEY in your environment is invalid or expired. Trying the saved API key.\n");
+            }
             return this.request(operation, context);
           }
         }
@@ -287,7 +310,7 @@ export async function loginInteractively(options: CommandOptions): Promise<void>
       WEB_PAGES.keys,
     );
   }
-  await authorizeGoogle({ machineOutput: Boolean(options.json) });
+  await authorizeGoogle({ machineOutput: Boolean(options.json), operation: "check", requireStoredAccess: true });
 }
 
 /** Consult usage only after the server has refused a risk request for monthly exhaustion. */

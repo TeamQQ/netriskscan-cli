@@ -9,6 +9,7 @@ vi.mock("../src/commands/googleAuthorization.js", () => ({ authorizeGoogle: vi.f
 vi.mock("../src/utils/credentials.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/credentials.js")>()),
   credentials: { read: vi.fn() },
+  temporaryAccess: { read: vi.fn().mockResolvedValue(null) },
 }));
 
 beforeEach(() => {

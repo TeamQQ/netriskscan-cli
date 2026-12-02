@@ -34,3 +34,35 @@ export const authorizationStorage = {
   save: (value: Uint8Array) => useStore((entry) => entry.setSecret(value), "google-authorization"),
   remove: () => useStore((entry) => entry.deleteCredential(), "google-authorization"),
 };
+
+export interface TemporaryAccess {
+  accessToken: string;
+  keyId: string;
+  expiresAt: number;
+}
+
+const temporaryAccessEntry = "developer-api-access";
+export const isTemporaryAccessToken = (value: unknown): value is string =>
+  typeof value === "string" && /^nrs_cli_[A-Za-z0-9_-]{80,504}$/.test(value);
+
+export const temporaryAccess = {
+  async read(): Promise<TemporaryAccess | null> {
+    const saved = await useStore((entry) => entry.getPassword(), temporaryAccessEntry);
+    if (!saved) return null;
+    try {
+      const data = JSON.parse(saved) as Partial<TemporaryAccess> | null;
+      if (data && isTemporaryAccessToken(data.accessToken) &&
+          typeof data.keyId === "string" && /^[a-f0-9]{8}$/.test(data.keyId) &&
+          typeof data.expiresAt === "number" && Number.isFinite(data.expiresAt) &&
+          data.expiresAt > Date.now()) {
+        return { accessToken: data.accessToken, keyId: data.keyId, expiresAt: data.expiresAt };
+      }
+    } catch {
+      // Treat malformed stored credentials like expired credentials.
+    }
+    return null;
+  },
+  save: (access: TemporaryAccess) =>
+    useStore((entry) => entry.setPassword(JSON.stringify(access)), temporaryAccessEntry),
+  remove: () => useStore((entry) => entry.deleteCredential(), temporaryAccessEntry),
+};

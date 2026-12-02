@@ -22,6 +22,9 @@ import {
   authorizationStorage,
   credentials,
   CredentialStoreUnavailable,
+  isTemporaryAccessToken,
+  temporaryAccess,
+  type TemporaryAccess,
 } from "../utils/credentials.js";
 import { ExitCode } from "../utils/exitCode.js";
 import { CLI_ID, getInstallationId } from "../utils/installation.js";
@@ -349,10 +352,11 @@ function importPrivateKey(value: string) {
 export interface AuthorizeGoogleOptions {
   machineOutput?: boolean;
   operation?: AuthorizationOperation;
+  requireStoredAccess?: boolean;
 }
 
 export type AuthorizationOperation = "check" | "usage";
-export type GoogleCredential = string | { accessToken: string; keyId: string };
+export type GoogleCredential = string | TemporaryAccess;
 
 export async function authorizeGoogle(options: AuthorizeGoogleOptions = {}): Promise<GoogleCredential> {
   const controller = new AbortController();
@@ -392,10 +396,14 @@ export async function authorizeGoogle(options: AuthorizeGoogleOptions = {}): Pro
     if (data.status === "access_token") {
       const { keyId, accessToken } = data;
       if (!options.operation || typeof keyId !== "string" || !/^[a-f0-9]{8}$/.test(keyId) ||
-          typeof accessToken !== "string" || !/^nrs_cli_[A-Za-z0-9_-]{80,504}$/.test(accessToken) ||
+          !isTemporaryAccessToken(accessToken) ||
           data.encryptedApiKey !== null || data.encryption !== null) throw invalidResponse();
-      checkedExpiry(data.accessTokenExpiresAt, Infinity);
-      credential = { accessToken, keyId };
+      credential = { accessToken, keyId, expiresAt: checkedExpiry(data.accessTokenExpiresAt, Infinity) };
+      try {
+        await temporaryAccess.save(credential);
+      } catch (error) {
+        if (options.requireStoredAccess || !(error instanceof CredentialStoreUnavailable)) throw error;
+      }
     } else if (data.status === "existing") {
       const saved = await credentials.read();
       const keyId = data.keyId;

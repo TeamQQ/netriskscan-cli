@@ -107,13 +107,13 @@ account-level quota.
 ### Migrating from 1.x
 
 Version 2 requires a key for all CLI lookups. Set `NETRISKSCAN_API_KEY` in CI/CD.
-Interactive Google sign-in can save a key locally. Existing authenticated scripts use
+Interactive Google sign-in can save temporary access locally. Existing authenticated scripts use
 the same query commands, success payloads, and numeric exit codes. Read `error.code`
 to distinguish failures that share an exit code.
 
 ## Getting an API key
 
-To authorize the CLI before running a query, run:
+To use an eligible key already on your account, sign in before running a query:
 
 ```bash
 npx netriskscan-cli auth login
@@ -127,6 +127,7 @@ Interactive `check --json` and `batch --jsonl` keep the response on stdout and p
 sign-in messages on stderr. Set `NETRISKSCAN_API_KEY` for CI, redirected output, or
 batch input piped on stdin.
 
+If your account has no eligible key, create one in the Developer Console.
 For a key you already manage in the [Developer Console](https://www.netriskscan.com/developer/keys),
 use `ip-risk:read` for `check` and `batch` and `usage:read` for quota and plan
 reads. Load the key from your secret manager into `NETRISKSCAN_API_KEY`.
@@ -144,12 +145,13 @@ each invocation. `auth save` sets the variable within its own process.
 | Command                           | What it does                                                                                |
 | --------------------------------- | ------------------------------------------------------------------------------------------- |
 | `npx netriskscan-cli auth key`    | Reveals the stored key in an interactive terminal. `auth show` is also supported.           |
-| `npx netriskscan-cli auth status` | Verifies the selected key and shows its masked value, storage, plan, and monthly usage.     |
+| `npx netriskscan-cli auth status` | Checks the selected credential and shows available plan and monthly usage information.     |
 | `npx netriskscan-cli auth logout` | Removes the local credential. Server-side revocation is available in the Developer Console. |
 
-The CLI stores the new API key in your OS credential store and displays the newly
-issued key in interactive human terminals (never in `--json`/`--jsonl` or on
-subsequent normal queries). An account with an active key can reuse that key.
+Google sign-in saves temporary Developer API access as the current local
+credential in the OS credential store. The token is never displayed. Explicit
+`--api-key` and `NETRISKSCAN_API_KEY` still take precedence. Use `auth save` to
+set a long-lived Key as the local credential.
 
 ### Automatic authentication recovery
 
@@ -162,15 +164,16 @@ recoverable authentication error (`invalid_api_key`, `api_key_invalid`,
   store. If it works, the command continues without opening Google sign-in.
 - If neither key works, the CLI clears any rejected CLI-managed key and opens
   Google sign-in once. The server randomly selects an eligible key on that account
-  and grants access for up to 15 minutes. The CLI keeps the token in memory and
-  retries the original request with its flags, arguments, and output format.
+  and grants access for up to 15 minutes. The CLI saves the token in the OS
+  credential store when available and retries the original request with its flags,
+  arguments, and output format. Subsequent commands can use the same credential
+  until it expires or the server rejects it.
 - If the environment key is stale, unset or update `NETRISKSCAN_API_KEY` to skip
   the failed attempt on later commands.
-- Explicit `--api-key`, non-interactive/CI terminals, quota exhaustion
-  (`quota_exceeded`), plan/scope errors (`subscription_required`,
-  `scope_not_allowed`), account restrictions (`api_key_disabled`,
-  `account_not_active`), and network or 5xx errors never trigger automatic browser
-  sign-in.
+- Explicit `--api-key`, non-interactive/CI terminals, quota exhaustion, network
+  errors, and 5xx errors never trigger automatic browser sign-in. If a saved
+  temporary credential is disabled or lacks a scope needed by another command,
+  an interactive command can start a new authorization for that operation.
 
 The loopback flow uses a random state, PKCE S256, and RSA-encrypted key delivery.
 The OS credential store holds the key and any pending delivery proof. If an
@@ -876,7 +879,8 @@ Endpoints called by the CLI:
 
 The CLI sends `transactionId`, `installationId`, `state`, `redirectUri`,
 `codeChallenge` (S256), and `publicKey` (base64 DER SPKI) in the start request.
-Query commands add `operation: "check"` or `operation: "usage"`.
+Query commands add `operation: "check"` or `operation: "usage"`. The
+`auth login` command requests `check` access.
 The server returns `flow: "loopback"`, `transactionId`, `expiresAt`, and the
 `https://www.netriskscan.com/developer/cli/loopback` browser URL
 with `#transactionId=<id>&state=<state>`. The registered redirect URI uses an

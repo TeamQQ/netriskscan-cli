@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerAuthCommand } from "../src/commands/auth.js";
 import { registerBillingCommands } from "../src/commands/billing.js";
 import { registerUsageCommand } from "../src/commands/usage.js";
-import { credentials, CredentialStoreUnavailable } from "../src/utils/credentials.js";
+import { credentials, CredentialStoreUnavailable, temporaryAccess } from "../src/utils/credentials.js";
 import { isInteractive, openBrowser } from "../src/utils/browser.js";
 import { mockResponse } from "./helpers.js";
 
@@ -11,6 +11,7 @@ vi.mock("../src/utils/credentials.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/credentials.js")>()),
   credentials: { read: vi.fn(), save: vi.fn(), remove: vi.fn() },
   authorizationStorage: { remove: vi.fn() },
+  temporaryAccess: { read: vi.fn(), remove: vi.fn() },
 }));
 
 vi.mock("../src/utils/browser.js", async (importOriginal) => ({
@@ -35,6 +36,8 @@ beforeEach(() => {
     vi.fn(() => Promise.resolve(mockResponse(200, usage))),
   );
   vi.mocked(credentials.read).mockResolvedValue(null);
+  vi.mocked(temporaryAccess.read).mockResolvedValue(null);
+  vi.mocked(temporaryAccess.remove).mockResolvedValue(false);
   vi.mocked(openBrowser).mockResolvedValue(true);
   process.exitCode = undefined;
 });
@@ -63,6 +66,16 @@ async function run(...args: string[]) {
 }
 
 describe("credential commands", () => {
+  it("reports cached access as active when the selected key has only query scope", async () => {
+    const accessToken = `nrs_cli_${"t".repeat(120)}`;
+    vi.mocked(temporaryAccess.read).mockResolvedValue({ accessToken, keyId: "1234abcd", expiresAt: Date.now() + 60_000 });
+    vi.mocked(fetch).mockResolvedValue(mockResponse(403, { error: { code: "scope_not_allowed" } }));
+    const result = await run("auth", "status", "--json");
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.output)).toMatchObject({ status: "active", storage: "temporary", source: "os_temporary_access" });
+    expect(result.output).not.toContain(accessToken);
+  });
+
   it("validates a supplied key before saving it and does not print the key", async () => {
     vi.stubEnv("NETRISKSCAN_API_KEY", testKey);
     const { output, code } = await run("auth", "save", "--json");

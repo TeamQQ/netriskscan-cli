@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authorizeGoogle } from "../src/commands/googleAuthorization.js";
+import { registerAuthCommand } from "../src/commands/auth.js";
 import { registerCheckCommand } from "../src/commands/check.js";
 import { registerBatchCommand } from "../src/commands/batch.js";
 import { LOOPBACK_AUTHORIZATION_PAGE, openAuthorizationBrowser } from "../src/utils/browser.js";
@@ -12,6 +13,8 @@ import {
   authorizationStorage,
   credentials,
   CredentialStoreUnavailable,
+  temporaryAccess,
+  type TemporaryAccess,
 } from "../src/utils/credentials.js";
 import { mockResponse } from "./helpers.js";
 
@@ -28,6 +31,7 @@ vi.mock("../src/utils/credentials.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/credentials.js")>()),
   credentials: { read: vi.fn(), save: vi.fn(), remove: vi.fn() },
   authorizationStorage: { read: vi.fn(), save: vi.fn(), remove: vi.fn() },
+  temporaryAccess: { read: vi.fn(), save: vi.fn() },
 }));
 const browserFetch = globalThis.fetch;
 const keyId = "1234abcd";
@@ -41,10 +45,12 @@ const risk = {
 const path = "/v1/cli/authorization/loopback";
 let pending: number[] | null;
 let savedKey: string | null;
+let storedAccess: TemporaryAccess | null;
 
 beforeEach(() => {
   pending = null;
   savedKey = null;
+  storedAccess = null;
   vi.stubEnv("NETRISKSCAN_API_KEY", undefined);
   vi.stubEnv("NETRISKSCAN_BASE_URL", undefined);
   vi.mocked(openAuthorizationBrowser).mockResolvedValue(true);
@@ -64,6 +70,10 @@ beforeEach(() => {
   vi.mocked(authorizationStorage.remove).mockImplementation(async () => {
     pending = null;
     return true;
+  });
+  vi.mocked(temporaryAccess.read).mockImplementation(async () => storedAccess);
+  vi.mocked(temporaryAccess.save).mockImplementation(async (access) => {
+    storedAccess = access;
   });
   process.exitCode = undefined;
 });
@@ -245,6 +255,7 @@ async function runCommand(...args: string[]) {
   const program = new Command();
   registerCheckCommand(program);
   registerBatchCommand(program);
+  registerAuthCommand(program);
   await program.parseAsync(args, { from: "user" });
   return { stdout, stderr, exit: process.exitCode ?? 0 };
 }
@@ -266,6 +277,7 @@ describe("Google authorization and the original risk command", () => {
     expect(service.riskHeaders).toEqual([`Bearer ${stale}`, `Bearer ${accessToken}`]);
     expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
     expect(credentials.save).not.toHaveBeenCalled();
+    expect(temporaryAccess.save).toHaveBeenCalledOnce();
     expect(pending).toBeNull();
     for (const secret of [accessToken, service.code]) {
       expect(result.stdout).not.toContain(secret);
@@ -278,12 +290,32 @@ describe("Google authorization and the original risk command", () => {
     vi.mocked(credentials.read).mockRejectedValue(unavailable);
     vi.mocked(authorizationStorage.read).mockRejectedValue(unavailable);
     vi.mocked(authorizationStorage.save).mockRejectedValue(unavailable);
+    vi.mocked(temporaryAccess.save).mockRejectedValueOnce(unavailable);
     const service = api({ temporaryAccess: true, storeUnavailable: true });
     const result = await run("--json");
     expect(result.exit).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual(risk);
     expect(service.riskHeaders).toEqual([`Bearer ${accessToken}`]);
     expect(credentials.save).not.toHaveBeenCalled();
+  });
+
+  it("sets an existing account key's temporary access as the default after auth login", async () => {
+    const service = api({ temporaryAccess: true });
+    savedKey = key;
+    const login = await runCommand("auth", "login");
+    expect(login.exit).toBe(0);
+    expect(service.operation).toBe("check");
+    expect(login.stderr).not.toContain(accessToken);
+    expect(credentials.save).not.toHaveBeenCalled();
+    expect(savedKey).toBe(key);
+    expect(temporaryAccess.save).toHaveBeenCalledOnce();
+    expect(service.riskHeaders).toHaveLength(0);
+
+    const query = await run("--json");
+    expect(query.exit).toBe(0);
+    expect(JSON.parse(query.stdout)).toEqual(risk);
+    expect(service.riskHeaders).toEqual([`Bearer ${accessToken}`]);
+    expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
   });
 
   it.each(["scope_not_allowed", "no_active_api_key"] as const)(

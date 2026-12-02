@@ -11,12 +11,15 @@ import {
   authorizationStorage,
   credentials,
   CredentialStoreUnavailable,
+  isTemporaryAccessToken,
+  temporaryAccess,
 } from "../utils/credentials.js";
 import { ExitCode } from "../utils/exitCode.js";
 import {
   createClient,
   isOfficialApi,
   loginInteractively,
+  readLocalCredential,
   runCommand,
   suppliedKey,
   validateKey,
@@ -29,11 +32,11 @@ interface AuthOptions {
 }
 
 export function registerAuthCommand(program: Command): void {
-  const auth = program.command("auth").description("Manage the locally stored Developer API key");
+  const auth = program.command("auth").description("Manage local Developer API credentials");
 
   auth
     .command("login")
-    .description("Sign in with Google and securely save a NetRiskScan API key")
+    .description("Sign in with Google and securely save temporary Developer API access")
     .option("--json", "Return a machine-readable error when browser interaction is required")
     .action((options: AuthOptions) => runCommand(options, () => loginInteractively(options)));
 
@@ -114,6 +117,9 @@ async function saveKey(options: AuthOptions): Promise<void> {
       WEB_PAGES.keys,
     );
   }
+  if (isTemporaryAccessToken(key)) {
+    throw new CliError("invalid_api_key", "Use auth login to save temporary access.", ExitCode.AuthError);
+  }
 
   // The store is used only for the official API. A scope rejection confirms the key is recognized.
   const client = createClient(key, { baseUrl: DEFAULT_BASE_URL, maxRetries: "0" });
@@ -128,6 +134,7 @@ async function saveKey(options: AuthOptions): Promise<void> {
       throw error;
   }
   await credentials.save(key);
+  await temporaryAccess.remove();
   process.env.NETRISKSCAN_API_KEY = key;
   if (options.json) printJson({ saved: true, storage: "os_credential_store" });
   else
@@ -145,10 +152,10 @@ async function showKey(options: AuthOptions): Promise<void> {
     );
   }
   const key = await credentials.read();
-  if (!key) {
+  if (!key || isTemporaryAccessToken(key)) {
     throw new CliError(
       "api_key_required",
-      "No stored API key. Run netriskscan auth login to sign in with Google.",
+      "No stored API key to display. Use auth status to check temporary access.",
       ExitCode.AuthError,
       WEB_PAGES.keys,
     );
@@ -171,16 +178,17 @@ async function showKey(options: AuthOptions): Promise<void> {
 
 async function showStatus(options: AuthOptions): Promise<void> {
   const supplied = suppliedKey(options.apiKey);
-  let stored: string | null = null;
+  let stored: Awaited<ReturnType<typeof readLocalCredential>> = null;
   let storage = "empty";
   try {
-    stored = await credentials.read();
-    if (stored) storage = "saved";
+    stored = await readLocalCredential();
+    if (stored) storage = stored.keyId ? "temporary" : "saved";
   } catch (error) {
     if (!(error instanceof CredentialStoreUnavailable)) throw error;
     storage = "unavailable";
   }
-  const key = supplied?.key ?? (isOfficialApi(options) ? stored : null);
+  const selected = supplied ?? (isOfficialApi(options) ? stored : null);
+  const key = selected?.key;
   let status = "not_configured";
   let usage: UsageResponse | undefined;
   let failure: ReturnType<typeof commandFailure> | undefined;
@@ -190,18 +198,22 @@ async function showStatus(options: AuthOptions): Promise<void> {
       status = "active";
       usage = data;
     } catch (error) {
-      failure = commandFailure(error);
-      status = failure.info.code;
-      process.exitCode = failure.exitCode;
+      if (error instanceof NetRiskScanApiError && error.code === "scope_not_allowed" && isTemporaryAccessToken(key)) {
+        status = "active";
+      } else {
+        failure = commandFailure(error);
+        status = failure.info.code;
+        process.exitCode = failure.exitCode;
+      }
     }
   }
   const details = {
     configured: Boolean(key),
     status,
-    source: supplied?.source ?? (key ? "os_credential_store" : undefined),
-    key: key ? redactApiKey(key) : undefined,
+    source: supplied?.source ?? (key ? (stored?.keyId ? "os_temporary_access" : "os_credential_store") : undefined),
+    key: key && !isTemporaryAccessToken(key) ? redactApiKey(key) : undefined,
     plan: usage?.plan,
-    accountStatus: usage ? "active" : undefined,
+    accountStatus: status === "active" ? "active" : undefined,
     quota: usage?.units,
     quotaResetAt: usage?.period.end,
     storage,
@@ -235,7 +247,9 @@ async function showStatus(options: AuthOptions): Promise<void> {
 
 async function logout(options: AuthOptions): Promise<void> {
   await authorizationStorage.remove();
-  const removed = await credentials.remove();
+  const removedKey = await credentials.remove();
+  const removedTemporary = await temporaryAccess.remove();
+  const removed = removedKey || removedTemporary;
   const environmentKeyConfigured = Boolean(process.env.NETRISKSCAN_API_KEY);
   if (options.json) {
     printJson({ removed, serverKeyRevoked: false, environmentKeyConfigured });
