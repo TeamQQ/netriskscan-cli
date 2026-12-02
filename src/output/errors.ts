@@ -96,9 +96,14 @@ function authenticationAction(code: string): string | undefined {
     case "invalid_api_key":
     case "api_key_invalid":
     case "api_key_expired":
+    case "api_key_revoked":
       return "Verify the configured key or run npx netriskscan-cli auth login.";
     case "api_key_disabled":
-      return "Check the key, account, and subscription status in the Developer Console.";
+    case "account_not_active":
+    case "account_disabled":
+    case "account_suspended":
+    case "account_restricted":
+      return "Your account or API key is restricted. Check your account status in the Developer Console.";
     case "subscription_required":
       return "Run npx netriskscan-cli upgrade to view available plans.";
     default:

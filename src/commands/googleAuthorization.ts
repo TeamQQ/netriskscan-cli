@@ -11,9 +11,9 @@ import {
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
 import { DEFAULT_BASE_URL } from "../client/NetRiskScanClient.js";
-import { redactApiKey } from "../client/headers.js";
 import { CliError } from "../output/errors.js";
 import {
+  isInteractive,
   LOOPBACK_AUTHORIZATION_PAGE,
   openAuthorizationBrowser,
   WEB_PAGES,
@@ -310,11 +310,14 @@ async function beginAuthorization(
     );
     const url = validatedBrowserUrl(data, transaction);
     const deadline = checkedExpiry(data.expiresAt, transaction.deadline);
-    process.stderr.write(
-      "Complete Google sign-in in your browser. Waiting for the local callback…\n",
-    );
-    if (!(await openAuthorizationBrowser(url).catch(() => false)))
-      process.stderr.write(`Open this authorization URL in a browser on this computer:\n${url}\n`);
+    process.stderr.write("Opening Google sign-in in your browser...\n");
+    if (await openAuthorizationBrowser(url).catch(() => false)) {
+      process.stderr.write("Waiting for authentication...\n");
+    } else {
+      process.stderr.write(
+        `Could not open a browser automatically. Open this authorization URL in a browser on this computer:\n${url}\nWaiting for authentication...\n`,
+      );
+    }
     const authorizationCode = await callback.wait(deadline, signal);
     const pending: PendingAuthorization = { ...transaction, flow: "loopback", deadline, authorizationCode };
     return { pending, callback };
@@ -334,7 +337,11 @@ function importPrivateKey(value: string) {
   }
 }
 
-export async function authorizeGoogle(): Promise<string> {
+export interface AuthorizeGoogleOptions {
+  machineOutput?: boolean;
+}
+
+export async function authorizeGoogle(options: AuthorizeGoogleOptions = {}): Promise<string> {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   process.once("SIGINT", cancel);
@@ -399,10 +406,20 @@ export async function authorizeGoogle(): Promise<string> {
       );
     }
     controller.signal.throwIfAborted();
-    process.stderr.write(
-      `\nNetRiskScan CLI\n\nGoogle Authentication Successful\n\nAccount      : ${email}\nKey Status   : Active\nLocal Config : Saved\n`,
-    );
-    process.stderr.write(`API Key      : ${redactApiKey(key)}\n`);
+    const issuedNewKey = data.status === "issued";
+    const lines = [
+      "",
+      "✓ Google authentication successful",
+      "✓ Developer account ready",
+      issuedNewKey ? "✓ New API key created" : "✓ Existing API key verified",
+      "✓ API key saved successfully",
+      "",
+      `Account: ${email}`,
+    ];
+    if (issuedNewKey && !options.machineOutput && isInteractive()) {
+      lines.push("", `API Key: ${key}`);
+    }
+    process.stderr.write(`${lines.join("\n")}\n`);
     return key;
   } catch (error) {
     if (controller.signal.aborted)

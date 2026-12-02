@@ -26,7 +26,7 @@ vi.mock("../src/utils/installation.js", async (importOriginal) => ({
 }));
 vi.mock("../src/utils/credentials.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/credentials.js")>()),
-  credentials: { read: vi.fn(), save: vi.fn() },
+  credentials: { read: vi.fn(), save: vi.fn(), remove: vi.fn() },
   authorizationStorage: { read: vi.fn(), save: vi.fn(), remove: vi.fn() },
 }));
 const browserFetch = globalThis.fetch;
@@ -51,6 +51,11 @@ beforeEach(() => {
   vi.mocked(credentials.read).mockImplementation(async () => savedKey);
   vi.mocked(credentials.save).mockImplementation(async (value) => {
     savedKey = value;
+  });
+  vi.mocked(credentials.remove).mockImplementation(async () => {
+    const had = savedKey !== null;
+    savedKey = null;
+    return had;
   });
   vi.mocked(authorizationStorage.read).mockImplementation(async () => pending);
   vi.mocked(authorizationStorage.save).mockImplementation(async (value) => {
@@ -246,10 +251,10 @@ describe("Google authorization and the original risk command", () => {
       "Your account has been authenticated and an API key has been issued.\n\n" +
       "You can close this window and return to your terminal.\n",
     );
-    expect(first.stderr).toContain("fixture@example.com");
+    expect(first.stderr).toContain("Account: fixture@example.com");
     expect(first.stderr).toContain("Resuming previous request");
     expect(first.stderr).not.toMatch(/confirmation code|Authorize installation/i);
-    expect(first.stderr).not.toContain(key);
+    expect(first.stderr).toContain(`API Key: ${key}`);
     expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
     expect(vi.mocked(openAuthorizationBrowser).mock.calls[0]?.[0]).toMatch(
       /^https:\/\/www\.netriskscan\.com\/developer\/cli\/loopback#/,
@@ -433,5 +438,161 @@ describe("Google authorization and the original risk command", () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it.each(["invalid_api_key", "api_key_invalid", "api_key_revoked", "api_key_expired"])(
+    "auto-recovers from saved key %s, saves new key, retries check 8.8.8.8, and reuses new key on next run",
+    async (code) => {
+      savedKey = "stale_deleted_account_key";
+      const service = api({ firstRiskError: code });
+      const first = await run();
+      expect(first.exit).toBe(0);
+      expect(first.stderr).toContain("Opening Google sign-in in your browser...");
+      expect(first.stderr).toContain("✓ Google authentication successful");
+      expect(first.stderr).toContain("✓ API key saved successfully");
+      expect(first.stderr).toContain(`API Key: ${key}`);
+      expect(first.stderr).toContain("Retrying IP lookup: 8.8.8.8");
+      expect(first.stdout).not.toContain(key);
+      expect(credentials.remove).toHaveBeenCalledTimes(1);
+      expect(credentials.save).toHaveBeenCalledWith(key);
+      expect(savedKey).toBe(key);
+      expect(service.riskHeaders).toEqual(["Bearer stale_deleted_account_key", `Bearer ${key}`]);
+      expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
+
+      const second = await run();
+      expect(second.exit).toBe(0);
+      expect(second.stdout + second.stderr).not.toContain(key);
+      expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
+      expect(service.riskHeaders).toEqual([
+        "Bearer stale_deleted_account_key",
+        `Bearer ${key}`,
+        `Bearer ${key}`,
+      ]);
+    },
+  );
+
+  it("recovers when NETRISKSCAN_API_KEY is invalid in an interactive terminal without mutating env", async () => {
+    vi.stubEnv("NETRISKSCAN_API_KEY", "stale_env_key");
+    const service = api({ firstRiskError: "invalid_api_key" });
+    const result = await run();
+    expect(result.exit).toBe(0);
+    expect(result.stderr).toContain("NETRISKSCAN_API_KEY in your environment is invalid or expired");
+    expect(result.stderr).toContain(`API Key: ${key}`);
+    expect(process.env.NETRISKSCAN_API_KEY).toBe("stale_env_key");
+    expect(savedKey).toBe(key);
+    expect(service.riskHeaders).toEqual(["Bearer stale_env_key", `Bearer ${key}`]);
+  });
+
+  it("does not silently switch accounts when --api-key is explicitly passed in interactive mode", async () => {
+    savedKey = "stored_key";
+    const service = api({ firstRiskError: "invalid_api_key" });
+    const result = await run("--api-key", "explicit_bad_key");
+    expect(result.exit).toBe(3);
+    expect(result.stderr).toContain("invalid_api_key");
+    expect(service.riskHeaders).toEqual(["Bearer explicit_bad_key"]);
+    expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+  });
+
+  it("preserves valid JSON stdout during interactive invalid_api_key recovery", async () => {
+    savedKey = "stale_local_key";
+    const service = api({ firstRiskError: "invalid_api_key" });
+    const result = await run("--json");
+    expect(result.exit).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(risk);
+    expect(result.stdout).not.toContain(key);
+    expect(result.stderr).not.toContain(key);
+    expect(service.riskHeaders).toEqual(["Bearer stale_local_key", `Bearer ${key}`]);
+  });
+
+  it.each(["api_key_disabled", "account_not_active", "account_suspended"])(
+    "stops without re-login when account/key is restricted (%s)",
+    async (code) => {
+      savedKey = "restricted_key";
+      const service = api({ firstRiskError: code, riskStatus: 403 });
+      const result = await run("--json");
+      expect(result.exit).toBe(3);
+      expect(JSON.parse(result.stdout)).toMatchObject({ error: { code } });
+      expect(service.riskHeaders).toEqual(["Bearer restricted_key"]);
+      expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+      expect(credentials.remove).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not open a browser on non-interactive invalid_api_key", async () => {
+    savedKey = "stale_local_key";
+    const { isInteractive } = await import("../src/utils/browser.js");
+    vi.mocked(isInteractive).mockReturnValueOnce(false);
+    const service = api({ firstRiskError: "invalid_api_key" });
+    const result = await run("--json");
+    expect(result.exit).toBe(3);
+    expect(JSON.parse(result.stdout)).toMatchObject({ error: { code: "invalid_api_key" } });
+    expect(service.riskHeaders).toEqual(["Bearer stale_local_key"]);
+    expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+  });
+
+  it("deduplicates concurrent invalid_api_key recovery in batch mode", async () => {
+    savedKey = "stale_batch_key";
+    const directory = await mkdtemp(join(tmpdir(), "netriskscan-batch-recover-"));
+    try {
+      const file = join(directory, "inputs.txt");
+      await writeFile(file, "8.8.8.8\n1.1.1.1\n9.9.9.9\n", "utf8");
+      const baseService = api();
+      const origFetch = globalThis.fetch;
+      let batchCalls = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string, init: RequestInit) => {
+          const url = new URL(input);
+          if (url.pathname.startsWith("/v1/ip-risk/")) {
+            batchCalls += 1;
+            const auth = new Headers(init.headers).get("authorization");
+            if (auth === "Bearer stale_batch_key") {
+              return mockResponse(401, {
+                error: { code: "invalid_api_key", message: "Invalid API key." },
+              });
+            }
+          }
+          return origFetch(input, init);
+        }),
+      );
+      const result = await runCommand("batch", file, "--jsonl", "--concurrency", "3");
+      expect(result.exit).toBe(0);
+      expect(
+        result.stdout
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      ).toEqual(["8.8.8.8", "1.1.1.1", "9.9.9.9"].map((ip) => ({ ip, ok: true, result: risk })));
+      expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
+      expect(baseService.issued).toBe(1);
+      expect(batchCalls).toBe(6);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("does not trigger auth recovery on network errors or 503 service errors", async () => {
+    savedKey = "valid_key";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockRejectedValue(new TypeError("fetch failed")),
+    );
+    const netResult = await run("--max-retries", "0", "--json");
+    expect(netResult.exit).toBe(4);
+    expect(JSON.parse(netResult.stdout)).toMatchObject({ error: { code: "network_error" } });
+    expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        mockResponse(503, { error: { code: "temporarily_unavailable", message: "Busy" } }),
+      ),
+    );
+    const srvResult = await run("--max-retries", "0", "--json");
+    expect(srvResult.exit).toBe(4);
+    expect(JSON.parse(srvResult.stdout)).toMatchObject({
+      error: { code: "temporarily_unavailable" },
+    });
+    expect(openAuthorizationBrowser).not.toHaveBeenCalled();
   });
 });

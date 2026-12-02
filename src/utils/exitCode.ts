@@ -19,7 +19,12 @@ export function exitCodeForApiErrorCode(code: string): ExitCodeValue {
     case "api_key_invalid":
     case "api_key_required":
     case "api_key_expired":
+    case "api_key_revoked":
     case "api_key_disabled":
+    case "account_not_active":
+    case "account_disabled":
+    case "account_suspended":
+    case "account_restricted":
     case "scope_not_allowed":
     case "subscription_required":
       return ExitCode.AuthError;
@@ -31,6 +36,14 @@ export function exitCodeForApiErrorCode(code: string): ExitCodeValue {
     case "anonymous_daily_limit_reached":
       return ExitCode.RateLimitOrQuota;
     default:
+      if (
+        code === "authorization_canceled" ||
+        code === "transaction_expired" ||
+        code === "oauth_failed" ||
+        code === "credential_store_unavailable"
+      ) {
+        return ExitCode.AuthError;
+      }
       return ExitCode.ApiError;
   }
 }

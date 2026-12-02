@@ -1,12 +1,38 @@
 import { createInterface } from "node:readline/promises";
 import { DEFAULT_BASE_URL, NetRiskScanClient } from "../client/NetRiskScanClient.js";
-import { isMonthlyQuotaError, NetRiskScanApiError } from "../client/errors.js";
+import {
+  isAccountRestrictedError,
+  isMonthlyQuotaError,
+  isRecoverableAuthError,
+  NetRiskScanApiError,
+} from "../client/errors.js";
 import { commandFailure, reportFailure, CliError } from "../output/errors.js";
 import { isInteractive, openBrowser, WEB_PAGES } from "../utils/browser.js";
-import { credentials, CredentialStoreUnavailable } from "../utils/credentials.js";
+import {
+  authorizationStorage,
+  credentials,
+  CredentialStoreUnavailable,
+} from "../utils/credentials.js";
 import { resolveBaseUrl } from "../utils/env.js";
 import { ExitCode } from "../utils/exitCode.js";
 import { authorizeGoogle } from "./googleAuthorization.js";
+
+export type AuthState =
+  | "Unauthenticated"
+  | "Authenticating"
+  | "Authenticated"
+  | "CredentialInvalid"
+  | "AuthenticationCancelled"
+  | "AuthenticationTimeout"
+  | "AuthenticationFailed"
+  | "QuotaExceeded"
+  | "AccountRestricted";
+
+export type KeySource = "argument" | "environment" | "os_credential_store" | "oauth_recovery";
+
+export interface SessionRequestContext {
+  resumeMessage?: string;
+}
 
 export interface CommandOptions {
   apiKey?: string;
@@ -64,28 +90,50 @@ export function createClient(key: string, options: CommandOptions): NetRiskScanC
   });
 }
 
+function failureAuthState(error: unknown): AuthState {
+  if (error instanceof CliError) {
+    if (error.code === "authorization_canceled") return "AuthenticationCancelled";
+    if (error.code === "transaction_expired") return "AuthenticationTimeout";
+    if (isAccountRestrictedError(error.code)) return "AccountRestricted";
+  }
+  return "AuthenticationFailed";
+}
+
 export async function requireSession(options: CommandOptions, setup = true) {
   const supplied = suppliedKey(options.apiKey);
   const official = isOfficialApi(options);
   let key = supplied?.key;
+  let keySource: KeySource | undefined = supplied?.source;
   let storeUnavailable = false;
   if (!key && official) {
     try {
       key = (await credentials.read()) ?? undefined;
+      if (key) keySource = "os_credential_store";
     } catch (error) {
       if (!(error instanceof CredentialStoreUnavailable)) throw error;
       storeUnavailable = true;
     }
   }
   const mayAuthorize = official && setup && isInteractive();
-  const authorizeAndResume = async () => {
-    const newKey = await authorizeGoogle();
-    process.stderr.write("Authentication completed. Resuming previous request…\n");
-    return newKey;
-  };
-  const authorizedInitially = !key && mayAuthorize;
-  if (authorizedInitially) key = await authorizeAndResume();
-  if (!key) {
+  const machineOutput = Boolean(options.json || options.jsonl);
+  let state: AuthState = key ? "Authenticated" : "Unauthenticated";
+  let authorizedInitially = false;
+
+  if (!key && mayAuthorize) {
+    state = "Authenticating";
+    try {
+      key = await authorizeGoogle({ machineOutput });
+      process.stderr.write("Authentication completed. Resuming previous request…\n");
+      keySource = "oauth_recovery";
+      state = "Authenticated";
+      authorizedInitially = true;
+    } catch (error) {
+      state = failureAuthState(error);
+      throw error;
+    }
+  }
+
+  if (!key || !keySource) {
     const storeMessage = storeUnavailable ? " The OS credential store is unavailable." : "";
     throw new CliError(
       "api_key_required",
@@ -95,40 +143,100 @@ export async function requireSession(options: CommandOptions, setup = true) {
       official ? WEB_PAGES.keys : undefined,
     );
   }
+
   let selectedKey = key;
+  let selectedSource: KeySource = keySource;
   let client = createClient(key, options);
+  let recoveryAttempted = false;
   let replacement: Promise<NetRiskScanClient> | undefined;
 
   return {
+    get state(): AuthState {
+      return state;
+    },
     get key() {
       return selectedKey;
+    },
+    get keySource(): KeySource {
+      return selectedSource;
     },
     get client() {
       return client;
     },
-    async request<T>(operation: (activeClient: NetRiskScanClient) => Promise<T>): Promise<T> {
+    async request<T>(
+      operation: (activeClient: NetRiskScanClient) => Promise<T>,
+      context?: SessionRequestContext,
+    ): Promise<T> {
       if (replacement) return operation(await replacement);
       try {
         return await operation(client);
       } catch (error) {
+        if (!(error instanceof NetRiskScanApiError)) throw error;
+        if (isMonthlyQuotaError(error.code)) {
+          state = "QuotaExceeded";
+          throw error;
+        }
+        if (isAccountRestrictedError(error.code)) {
+          state = "AccountRestricted";
+          throw error;
+        }
+        if (!isRecoverableAuthError(error.status, error.code)) {
+          throw error;
+        }
+        state = "CredentialInvalid";
+        if (replacement) {
+          return operation(await replacement);
+        }
         if (
           !mayAuthorize ||
           authorizedInitially ||
-          !(error instanceof NetRiskScanApiError) ||
-          (error.status !== 401 && error.status !== 403) ||
-          (error.code !== "api_key_required" && error.code !== "api_key_expired")
-        )
+          recoveryAttempted ||
+          selectedSource === "argument"
+        ) {
           throw error;
-        replacement ??= authorizeAndResume().then((newKey) => {
-          if (supplied) {
-            process.stderr.write(
-              "Update the API key supplied by your shell or command for future invocations.\n",
-            );
+        }
+        replacement ??= (async () => {
+          recoveryAttempted = true;
+          state = "Authenticating";
+          try {
+            if (selectedSource === "os_credential_store") {
+              try {
+                await credentials.remove();
+              } catch {
+                // Best-effort cleanup of the invalid stored key before re-authenticating.
+              }
+            }
+            try {
+              await authorizationStorage.remove();
+            } catch {
+              // Best-effort cleanup of any stale pending authorization.
+            }
+            if (selectedSource === "environment") {
+              process.stderr.write(
+                "\nThe NetRiskScan API key in NETRISKSCAN_API_KEY is no longer valid.\n\n",
+              );
+            } else if (error.code === "api_key_expired") {
+              process.stderr.write("\nYour saved NetRiskScan API key has expired.\n\n");
+            } else {
+              process.stderr.write("\nYour saved NetRiskScan API key is no longer valid.\n\n");
+            }
+            const newKey = await authorizeGoogle({ machineOutput });
+            state = "Authenticated";
+            selectedKey = newKey;
+            selectedSource = "oauth_recovery";
+            client = createClient(newKey, options);
+            if (supplied?.source === "environment") {
+              process.stderr.write(
+                "NETRISKSCAN_API_KEY in your environment is invalid or expired. Unset or update it so future commands use the newly saved key.\n",
+              );
+            }
+            process.stderr.write(`\n${context?.resumeMessage ?? "Resuming previous request…"}\n\n`);
+            return client;
+          } catch (recoveryError) {
+            state = failureAuthState(recoveryError);
+            throw recoveryError;
           }
-          selectedKey = newKey;
-          client = createClient(newKey, options);
-          return client;
-        });
+        })();
         return operation(await replacement);
       }
     },
@@ -144,7 +252,7 @@ export async function loginInteractively(options: CommandOptions): Promise<void>
       WEB_PAGES.keys,
     );
   }
-  await authorizeGoogle();
+  await authorizeGoogle({ machineOutput: Boolean(options.json) });
 }
 
 /** Consult usage only after the server has refused a risk request for monthly exhaustion. */

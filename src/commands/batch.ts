@@ -136,7 +136,9 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
       };
     }
     try {
-      const { data, meta } = await session.request((client) => client.checkIp(ip));
+      const { data, meta } = await session.request((client) => client.checkIp(ip), {
+        resumeMessage: "Resuming batch lookup...",
+      });
       if (
         meta.quota.remaining !== undefined &&
         (strongestQuota?.remaining === undefined || meta.quota.remaining < strongestQuota.remaining)

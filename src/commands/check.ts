@@ -103,14 +103,17 @@ async function runCheck(ip: string, options: CheckOptions): Promise<void> {
       });
 
   try {
-    const { data, meta } = await session.request(async (client) => {
-      spinner?.start();
-      try {
-        return await client.checkIp(ip);
-      } finally {
-        spinner?.stop();
-      }
-    });
+    const { data, meta } = await session.request(
+      async (client) => {
+        spinner?.start();
+        try {
+          return await client.checkIp(ip);
+        } finally {
+          spinner?.stop();
+        }
+      },
+      { resumeMessage: `Retrying IP lookup: ${ip}` },
+    );
 
     if (useJson) {
       printJson(data);

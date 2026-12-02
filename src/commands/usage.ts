@@ -44,14 +44,17 @@ async function runUsage(options: UsageOptions): Promise<void> {
       });
 
   try {
-    const { data, meta } = await session.request(async (client) => {
-      spinner?.start();
-      try {
-        return await client.getUsage();
-      } finally {
-        spinner?.stop();
-      }
-    });
+    const { data, meta } = await session.request(
+      async (client) => {
+        spinner?.start();
+        try {
+          return await client.getUsage();
+        } finally {
+          spinner?.stop();
+        }
+      },
+      { resumeMessage: "Retrying usage lookup..." },
+    );
 
     if (options.json) {
       printJson(data);

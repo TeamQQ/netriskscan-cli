@@ -8,7 +8,12 @@ export const KNOWN_ERROR_CODES = [
   "api_key_invalid",
   "api_key_required",
   "api_key_expired",
+  "api_key_revoked",
   "api_key_disabled",
+  "account_not_active",
+  "account_disabled",
+  "account_suspended",
+  "account_restricted",
   "subscription_required",
   "scope_not_allowed",
   "not_found",
@@ -30,6 +35,36 @@ export const ANONYMOUS_DAILY_LIMIT_CODE = "anonymous_daily_limit_reached";
 
 export function isMonthlyQuotaError(code?: string): boolean {
   return code === "quota_exceeded" || code === "monthly_quota_exceeded";
+}
+
+const RECOVERABLE_AUTH_ERROR_CODES = new Set<string>([
+  "api_key_required",
+  "invalid_api_key",
+  "api_key_invalid",
+  "api_key_expired",
+  "api_key_revoked",
+]);
+
+const ACCOUNT_RESTRICTED_ERROR_CODES = new Set<string>([
+  "api_key_disabled",
+  "account_not_active",
+  "account_disabled",
+  "account_suspended",
+  "account_restricted",
+]);
+
+/**
+ * Returns true when an API error indicates a missing, invalid, expired, or revoked credential
+ * that can be recovered via interactive Google OAuth re-authentication.
+ * Never matches quota, plan/scope, account-restriction, or 5xx/network errors.
+ */
+export function isRecoverableAuthError(status: number, code?: string): boolean {
+  return (status === 401 || status === 403) && code !== undefined && RECOVERABLE_AUTH_ERROR_CODES.has(code);
+}
+
+/** Returns true when the account or key is disabled/frozen/restricted and cannot be recovered by re-login. */
+export function isAccountRestrictedError(code?: string): boolean {
+  return code !== undefined && ACCOUNT_RESTRICTED_ERROR_CODES.has(code);
 }
 
 /**

@@ -34,10 +34,11 @@ npx netriskscan-cli check 8.8.8.8
 ```
 
 With a configured key, the lookup runs immediately. When automatic Google sign-in is
-available, the CLI opens your browser if an interactive command has no key. Complete
-Google sign-in once. The browser returns to the CLI on `127.0.0.1`, and the CLI
-saves the installation's key in the OS credential store and resumes the original query
-with its existing options and output format.
+available, the CLI opens your browser if an interactive command has no key—or if a
+saved key becomes invalid, expired, or revoked (for example, after deleting your
+developer account). Complete Google sign-in once. The browser returns to the CLI on
+`127.0.0.1`, and the CLI saves the new key in the OS credential store and resumes the
+original query with its existing options and output format.
 
 The loopback endpoint requires the current NetRiskScan service. With an existing key
 you can continue using the CLI on a headless device or against an older deployment.
@@ -146,8 +147,28 @@ each invocation. `auth save` sets the variable within its own process.
 | `npx netriskscan-cli auth status` | Verifies the selected key and shows its masked value, storage, plan, and monthly usage.     |
 | `npx netriskscan-cli auth logout` | Removes the local credential. Server-side revocation is available in the Developer Console. |
 
-The CLI stores the new API key in your OS credential store and displays a redacted
-identifier. Existing installations reuse the matching saved key.
+The CLI stores the new API key in your OS credential store and displays the newly
+issued key in interactive human terminals (never in `--json`/`--jsonl` or on
+subsequent normal queries). Existing installations reuse the matching saved key.
+
+### Automatic authentication recovery
+
+When an interactive command (`check`, `usage`, `quota`, or `batch`) receives a
+recoverable authentication error (`invalid_api_key`, `api_key_invalid`,
+`api_key_required`, `api_key_expired`, or `api_key_revoked`) for a stored key or
+`NETRISKSCAN_API_KEY`:
+
+- Invalid CLI-managed local credentials are cleared automatically.
+- The CLI opens Google sign-in in your default browser once per command.
+- After sign-in, the new API key is saved in the OS credential store and used to
+  retry the original request once with all original flags and arguments preserved.
+- If `NETRISKSCAN_API_KEY` is set in your shell, the current request uses the new
+  key and prints a reminder to unset or update the environment variable.
+- Explicit `--api-key`, non-interactive/CI terminals, quota exhaustion
+  (`quota_exceeded`), plan/scope errors (`subscription_required`,
+  `scope_not_allowed`), account restrictions (`api_key_disabled`,
+  `account_not_active`), and network or 5xx errors never trigger automatic browser
+  sign-in.
 
 The loopback flow uses a random state, PKCE S256, and RSA-encrypted key delivery.
 The OS credential store holds the key and any pending delivery proof. If you remove
@@ -711,8 +732,8 @@ Known error codes:
 | 400                                                                         | `invalid_ip`              | The address is not a valid IPv4/IPv6 address                                  |
 | 400                                                                         | `invalid_request`         | Unsupported query parameter, or request too large                             |
 | 400                                                                         | `unsupported_parameter`   | e.g. `forceRefresh` / `force_refresh` / `refresh` - not supported             |
-| 401                                                                         | `invalid_api_key`         | Missing/malformed `Authorization` header, or key doesn't exist                |
-| 403                                                                         | `api_key_disabled`        | Key revoked/expired, or account/plan unavailable                              |
+| 401                                                                         | `invalid_api_key`         | Missing/malformed `Authorization` header, or key doesn't exist (auto-recovers in interactive mode) |
+| 403                                                                         | `api_key_disabled`        | Key or account disabled/restricted (stops without re-login)                   |
 | 403                                                                         | `scope_not_allowed`       | Key lacks the scope required for this endpoint                                |
 | 404                                                                         | `not_found`               | Unknown path                                                                  |
 | 404                                                                         | `feature_not_available`   | Endpoint is unavailable                                                       |

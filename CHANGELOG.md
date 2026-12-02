@@ -1,3 +1,12 @@
+# [2.3.0](https://github.com/TeamQQ/netriskscan-cli/compare/v2.2.0...v2.3.0) (2026-12-02)
+
+
+### Features
+
+* **auth:** add unified authentication state machine and automatic recovery for `invalid_api_key` and revoked/expired keys
+* **ux:** display newly issued API key in interactive human mode, clear stale OS credentials before recovery, and deduplicate concurrent recovery in `batch`
+* **errors:** separate recoverable credential errors from account restrictions, quota exhaustion, plan/scope errors, and network/5xx failures
+
 # [2.2.0](https://github.com/TeamQQ/netriskscan-cli/compare/v2.1.0...v2.2.0) (2026-12-02)
 
 
