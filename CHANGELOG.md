@@ -1,3 +1,15 @@
+# [2.0.0](https://github.com/TeamQQ/netriskscan-cli/compare/v1.6.2...v2.0.0) (2026-12-02)
+
+
+### Features
+
+* **cli:** require API keys and add credential and quota commands ([f68ca07](https://github.com/TeamQQ/netriskscan-cli/commit/f68ca074e9fe0cdfa180ff51fbf75a4b74f4a4e2))
+
+
+### BREAKING CHANGES
+
+* **cli:** CLI lookups require a Developer API key. Set NETRISKSCAN_API_KEY in automation or save an existing key in the OS credential store.
+
 ## CLI authentication and quota migration
 
 - CLI queries now use authenticated Developer API access and retain success payloads and numeric exit codes.
