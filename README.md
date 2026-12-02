@@ -39,10 +39,8 @@ Google sign-in once. The browser returns to the CLI on `127.0.0.1`, and the CLI
 saves the installation's key in the OS credential store and resumes the original query
 with its existing options and output format.
 
-**Deployment status** — The loopback authorization API and browser page are pending
-server deployment. Until they are available, supply a Developer API key. The CLI
-reports that automatic Google authorization is unavailable if the loopback endpoint
-is missing.
+The loopback endpoint requires the current NetRiskScan service. With an existing key
+you can continue using the CLI on a headless device or against an older deployment.
 
 ## Product overview
 
@@ -148,8 +146,8 @@ each invocation. `auth save` sets the variable within its own process.
 | `npx netriskscan-cli auth status` | Verifies the selected key and shows its masked value, storage, plan, and monthly usage.     |
 | `npx netriskscan-cli auth logout` | Removes the local credential. Server-side revocation is available in the Developer Console. |
 
-The CLI displays the newly saved key once in normal interactive output. Machine-readable
-output masks the key. Treat the full key as a sensitive credential.
+The CLI stores the new API key in your OS credential store and displays a redacted
+identifier. Existing installations reuse the matching saved key.
 
 The loopback flow uses a random state, PKCE S256, and RSA-encrypted key delivery.
 The OS credential store holds the key and any pending delivery proof. If you remove
@@ -820,8 +818,8 @@ See [examples/](examples/) for runnable scripts.
 
 ## Security
 
-- The interactive CLI displays a newly saved key once after Google authorization.
-  Use `auth key` to view a saved key again. Error output and browser URLs omit the API key.
+- Google authorization displays a redacted key identifier. Use `auth key` to view a saved key explicitly.
+  Error output and browser URLs omit the API key.
 - There is no telemetry: **the CLI does not collect usage analytics or telemetry** of any
   kind, in any version.
 - If `--debug` needs to show an authorization value, it is redacted
@@ -848,9 +846,9 @@ Endpoints called by the CLI:
 - `GET /v1/ip-risk/{ip}` with `ip-risk:read`
 - `GET /v1/usage` with `usage:read`
 - `POST /v1/cli/authorization/loopback` and its exchange and acknowledgement endpoints
-  for automatic Google sign-in, pending server deployment
+  for automatic Google sign-in
 
-### Pending loopback authorization contract
+### Loopback authorization contract
 
 The CLI sends `transactionId`, `installationId`, `state`, `redirectUri`,
 `codeChallenge` (S256), and `publicKey` (base64 DER SPKI) in the start request.
@@ -865,11 +863,12 @@ account and redirects to the registered URI with `state` and a one-time `code`
 `error` such as `access_denied`. The CLI exchanges the code by posting
 `{ codeVerifier, authorizationCode }` to `/v1/cli/authorization/loopback/{id}/exchange`.
 The server verifies the PKCE proof, expiry, and code use, then issues a key bound
-to the installation. The response contains `accountEmail`, `keyId`,
-`encryptedApiKey` (base64), `encryption: "RSA-OAEP-256"`, and `expiresAt`.
-A repeated valid proof can recover the same ciphertext until delivery expires
-or the CLI sends the same proof to `/acknowledge` after saving the key. The
-acknowledgement returns HTTP 204. One transaction can issue at most one key.
+to the installation. An `issued` response contains `accountEmail`, `keyId`, `encryptedApiKey` (base64),
+`encryption: "RSA-OAEP-256"`, and `expiresAt`. An `existing` response identifies the
+installation's stored Key ID and carries no ciphertext. The code is redeemable once.
+After saving the key, the CLI acknowledges delivery. If the server response was lost
+or the existing local key is unavailable, revoke the installation key in the Developer
+Console and sign in again.
 
 The [OpenAPI contract](https://www.netriskscan.com/assets/paid-api-v1.yaml) also
 documents the server-side batch endpoint. Key creation, rotation, and revocation
@@ -921,7 +920,7 @@ Yes - `netriskscan check <ip> --json` prints the raw API response, and
 ### Does NetRiskScan CLI work without an API key?
 
 The CLI can obtain a key through [interactive Google authorization](#getting-an-api-key)
-once the loopback service is deployed. For unattended runs, set
+using the loopback service. For unattended runs, set
 `NETRISKSCAN_API_KEY` before running the command.
 
 ## Official resources

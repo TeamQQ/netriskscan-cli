@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { CliError } from "../output/errors.js";
 import { ExitCode } from "../utils/exitCode.js";
 
@@ -12,6 +12,7 @@ export async function listenForAuthorization(state: string) {
     complete = resolve;
   });
   let accepted = false;
+  let browserResponse: ServerResponse | undefined;
   const server = createServer((request, response) => {
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("Referrer-Policy", "no-referrer");
@@ -45,12 +46,13 @@ export async function listenForAuthorization(state: string) {
       else if (failure) complete({ error: failure });
     };
     response.once("close", finish);
-    response.end(
-      code
-        ? "Google sign-in received. Return to NetRiskScan CLI."
-        : "Google sign-in did not complete. Return to NetRiskScan CLI.",
-      finish,
-    );
+    if (code) {
+      browserResponse = response;
+      complete({ code });
+    } else if (failure) {
+      response.writeHead(400).end("Google sign-in did not complete. Return to NetRiskScan CLI.");
+      complete({ error: failure });
+    }
   });
 
   const port = await new Promise<number>((resolve, reject) => {
@@ -119,9 +121,22 @@ export async function listenForAuthorization(state: string) {
         if (cancel) signal.removeEventListener("abort", cancel);
       }
     },
+    finish(success: boolean) {
+      if (!browserResponse || browserResponse.writableEnded) return;
+      if (success) {
+        browserResponse.writeHead(200).end(
+          "NetRiskScan CLI Authorization Successful\n\n" +
+          "Your account has been authenticated and an API key has been issued.\n\n" +
+          "You can close this window and return to your terminal.\n",
+        );
+      } else {
+        browserResponse.writeHead(400).end("NetRiskScan CLI could not finish authorization. Return to your terminal.");
+      }
+    },
     close() {
       server.close();
-      server.closeAllConnections();
+      if (!browserResponse || browserResponse.writableEnded) server.closeIdleConnections();
+      else server.closeAllConnections();
     },
   };
 }

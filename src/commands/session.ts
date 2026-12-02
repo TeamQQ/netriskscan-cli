@@ -79,7 +79,7 @@ export async function requireSession(options: CommandOptions, setup = true) {
   }
   const mayAuthorize = official && setup && isInteractive();
   const authorizeAndResume = async () => {
-    const newKey = await authorizeGoogle(Boolean(options.json || options.jsonl));
+    const newKey = await authorizeGoogle();
     process.stderr.write("Authentication completed. Resuming previous request…\n");
     return newKey;
   };

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { authorizeGoogle } from "../src/commands/googleAuthorization.js";
 import { registerCheckCommand } from "../src/commands/check.js";
 import { registerBatchCommand } from "../src/commands/batch.js";
 import { LOOPBACK_AUTHORIZATION_PAGE, openAuthorizationBrowser } from "../src/utils/browser.js";
@@ -29,7 +30,8 @@ vi.mock("../src/utils/credentials.js", async (importOriginal) => ({
   authorizationStorage: { read: vi.fn(), save: vi.fn(), remove: vi.fn() },
 }));
 const browserFetch = globalThis.fetch;
-const key = "nrs_live_fixture_key_this_is_not_a_real_credential";
+const keyId = "1234abcd";
+const key = `nrs_live_${keyId}_this_is_not_a_real_credential`;
 const risk = {
   requestId: "req_test_cli",
   risk: { index: 92, band: "excellent", assessmentGrade: "complete" },
@@ -78,6 +80,7 @@ interface FixtureOptions {
   legacyBrowser?: boolean;
   expire?: boolean;
   loseFirstExchangeResponse?: boolean;
+  existing?: boolean;
   firstRiskError?: string;
   riskStatus?: number;
   repeatRiskError?: boolean;
@@ -90,9 +93,9 @@ function api(options: FixtureOptions = {}) {
   const code = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
   let start: Record<string, string> = {};
-  let delivered = false;
+  let codeUsed = false;
+  let browserResult: Promise<Response> | undefined;
   let issued = 0;
-  let ciphertext: string | undefined;
   const fetch = vi.fn(async (input: string, init: RequestInit) => {
     const route = new URL(input).pathname;
     calls.push(route);
@@ -144,27 +147,29 @@ function api(options: FixtureOptions = {}) {
       if (options.badCode || options.badProof) {
         return mockResponse(401, { error: { code: "invalid_transaction_proof", message: code } });
       }
-      if (delivered) return mockResponse(409, { error: { code: "already_delivered" } });
-      if (!ciphertext) {
-        ciphertext = publicEncrypt(
-          {
-            key: createPublicKey({
-              key: Buffer.from(start.publicKey, "base64"),
-              format: "der",
-              type: "spki",
-            }),
-            padding: constants.RSA_PKCS1_OAEP_PADDING,
-            oaepHash: "sha256",
-          },
-          Buffer.from(key),
-        ).toString("base64");
-        issued++;
-        if (options.loseFirstExchangeResponse)
-          throw new Error("Simulated network disconnect after issuance");
-      }
+      if (codeUsed) return mockResponse(409, { error: { code: "authorization_code_used" } });
+      codeUsed = true;
+      if (options.existing) return mockResponse(200, {
+        status: "existing", accountEmail: "fixture@example.com", keyId, encryptedApiKey: null, encryption: null, expiresAt,
+      });
+      const ciphertext = publicEncrypt(
+        {
+          key: createPublicKey({
+            key: Buffer.from(start.publicKey, "base64"),
+            format: "der",
+            type: "spki",
+          }),
+          padding: constants.RSA_PKCS1_OAEP_PADDING,
+          oaepHash: "sha256",
+        },
+        Buffer.from(key),
+      ).toString("base64");
+      issued++;
+      if (options.loseFirstExchangeResponse) throw new Error("Simulated network disconnect after issuance");
       return mockResponse(200, {
+        status: "issued",
         accountEmail: "fixture@example.com",
-        keyId: "test-key",
+        keyId,
         encryptedApiKey: ciphertext,
         encryption: "RSA-OAEP-256",
         expiresAt,
@@ -172,7 +177,6 @@ function api(options: FixtureOptions = {}) {
     }
     expect(route.endsWith("/acknowledge")).toBe(true);
     expect(savedKey).toBe(key);
-    delivered = true;
     return new Response(null, { status: 204 });
   });
   const launcher = vi.mocked(openAuthorizationBrowser);
@@ -190,7 +194,7 @@ function api(options: FixtureOptions = {}) {
       callback.searchParams.delete("code");
       callback.searchParams.set("error", "access_denied");
     }
-    expect((await browserFetch(callback)).status).toBe(200);
+    browserResult = browserFetch(callback);
     return (await open?.(url)) ?? true;
   });
   vi.stubGlobal("fetch", fetch);
@@ -198,6 +202,7 @@ function api(options: FixtureOptions = {}) {
     calls,
     riskHeaders,
     exchangeBodies,
+    get browserResult() { return browserResult; },
     get redirectUri() {
       return start.redirectUri;
     },
@@ -230,10 +235,17 @@ const run = (...extra: string[]) => runCommand("check", "8.8.8.8", ...extra);
 
 describe("Google authorization and the original risk command", () => {
   it("waits for the loopback callback, saves the key before querying, then reuses it", async () => {
-    const service = api({ badState: true, loseFirstExchangeResponse: true });
+    const service = api({ badState: true });
     const first = await run("--fail-below", "90");
     expect(first.exit).toBe(0);
-    expect(first.stdout).toContain(key);
+    expect(first.stdout).not.toContain(key);
+    const browserResponse = await service.browserResult;
+    expect(browserResponse?.status).toBe(200);
+    expect(await browserResponse?.text()).toBe(
+      "NetRiskScan CLI Authorization Successful\n\n" +
+      "Your account has been authenticated and an API key has been issued.\n\n" +
+      "You can close this window and return to your terminal.\n",
+    );
     expect(first.stderr).toContain("fixture@example.com");
     expect(first.stderr).toContain("Resuming previous request");
     expect(first.stderr).not.toMatch(/confirmation code|Authorize installation/i);
@@ -245,8 +257,7 @@ describe("Google authorization and the original risk command", () => {
     expect(service.calls[0]).toBe(path);
     expect(service.calls.at(-2)).toMatch(/\/acknowledge$/);
     expect(service.calls.at(-1)).toBe("/v1/ip-risk/8.8.8.8");
-    expect(service.exchangeBodies).toHaveLength(2);
-    expect(service.exchangeBodies[0]).toBe(service.exchangeBodies[1]);
+    expect(service.exchangeBodies).toHaveLength(1);
     expect(service.issued).toBe(1);
     expect(service.riskHeaders).toEqual([`Bearer ${key}`]);
     expect(pending).toBeNull();
@@ -256,7 +267,7 @@ describe("Google authorization and the original risk command", () => {
     expect(JSON.parse(second.stdout)).toEqual(risk);
     expect(second.stdout).not.toContain(key);
     expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
-    expect(service.exchangeBodies).toHaveLength(2);
+    expect(service.exchangeBodies).toHaveLength(1);
   });
 
   it("prints a same-device fallback URL and preserves JSON output after sign-in", async () => {
@@ -270,7 +281,7 @@ describe("Google authorization and the original risk command", () => {
     expect(result.stderr).not.toContain(key);
   });
 
-  it("recovers the same encrypted delivery if saving the key failed after exchange", async () => {
+  it("recovers the locally saved ciphertext if writing the credential failed after exchange", async () => {
     const service = api();
     vi.mocked(credentials.save).mockRejectedValueOnce(new CredentialStoreUnavailable());
     expect((await run()).exit).toBe(3);
@@ -278,10 +289,41 @@ describe("Google authorization and the original risk command", () => {
     expect(service.calls.some((route) => route.endsWith("/acknowledge"))).toBe(false);
     expect((await run()).exit).toBe(0);
     expect(service.issued).toBe(1);
+    expect(service.exchangeBodies).toHaveLength(1);
     expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects code replay after the server acknowledges key delivery", async () => {
+  it("rejects exchange replay even before acknowledgement when the first response was lost", async () => {
+    const service = api({ loseFirstExchangeResponse: true });
+    const result = await run();
+    expect(result.exit).toBe(3);
+    expect(result.stderr).toContain("This authorization cannot deliver a key");
+    expect(service.issued).toBe(1);
+    expect(service.riskHeaders).toHaveLength(0);
+    expect(credentials.save).not.toHaveBeenCalled();
+    expect((await service.browserResult)?.status).toBe(400);
+    expect(service.exchangeBodies).toHaveLength(2);
+  });
+
+  it("reuses an existing installation key only when the stored credential matches", async () => {
+    savedKey = key;
+    const service = api({ existing: true });
+    await expect(authorizeGoogle()).resolves.toBe(key);
+    expect(service.issued).toBe(0);
+    expect(credentials.save).not.toHaveBeenCalled();
+    expect((await service.browserResult)?.status).toBe(200);
+  });
+
+  it("opens the key-management path if the matching existing credential was lost", async () => {
+    savedKey = "nrs_live_99999999_another_fixture_key";
+    const service = api({ existing: true });
+    await expect(authorizeGoogle()).rejects.toMatchObject({ code: "installation_already_authorized" });
+    expect(service.issued).toBe(0);
+    expect(credentials.save).not.toHaveBeenCalled();
+    expect((await service.browserResult)?.status).toBe(400);
+  });
+
+  it("reuses a saved delivery if authorization cleanup failed after acknowledgement", async () => {
     const service = api();
     vi.mocked(authorizationStorage.remove).mockRejectedValueOnce(
       new Error("Temporary storage error"),
@@ -290,11 +332,11 @@ describe("Google authorization and the original risk command", () => {
     savedKey = null;
     delete process.env.NETRISKSCAN_API_KEY;
     const result = await run();
-    expect(result.exit).toBe(3);
-    expect(result.stderr).toContain("This authorization cannot deliver a key");
+    expect(result.exit).toBe(0);
     expect(service.issued).toBe(1);
-    expect(service.riskHeaders).toHaveLength(1);
-    expect(credentials.save).toHaveBeenCalledTimes(1);
+    expect(service.exchangeBodies).toHaveLength(1);
+    expect(service.riskHeaders).toHaveLength(2);
+    expect(credentials.save).toHaveBeenCalledTimes(2);
   });
 
   it.each([{ canceled: true }, { expire: true }, { unavailable: true }, { legacyBrowser: true }])(

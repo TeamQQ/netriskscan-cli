@@ -43,6 +43,7 @@ interface AuthorizationTransaction {
 interface PendingAuthorization extends AuthorizationTransaction {
   flow: "loopback";
   authorizationCode: string;
+  delivery?: JsonObject;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -260,7 +261,7 @@ function decryptKey(data: JsonObject, privateKey: ReturnType<typeof createPrivat
   if (
     data.encryption !== "RSA-OAEP-256" ||
     typeof data.keyId !== "string" ||
-    !data.keyId ||
+    !/^[a-f0-9]{8}$/.test(data.keyId) ||
     ciphertext?.length !== 256
   ) {
     throw invalidResponse();
@@ -272,7 +273,8 @@ function decryptKey(data: JsonObject, privateKey: ReturnType<typeof createPrivat
     );
     try {
       const key = bytes.toString("utf8");
-      if (!/^nrs_live_[A-Za-z0-9_-]+$/.test(key) || key.length > 160) throw invalidResponse();
+      if (!key.startsWith(`nrs_live_${data.keyId}_`) ||
+          !/^nrs_live_[A-Za-z0-9_-]+$/.test(key) || key.length > 160) throw invalidResponse();
       return key;
     } finally {
       bytes.fill(0);
@@ -285,7 +287,7 @@ function decryptKey(data: JsonObject, privateKey: ReturnType<typeof createPrivat
 async function beginAuthorization(
   installationId: string,
   signal: AbortSignal,
-): Promise<PendingAuthorization> {
+) {
   const transaction = await newTransaction(installationId);
   signal.throwIfAborted();
   const callback = await listenForAuthorization(transaction.state);
@@ -314,9 +316,12 @@ async function beginAuthorization(
     if (!(await openAuthorizationBrowser(url).catch(() => false)))
       process.stderr.write(`Open this authorization URL in a browser on this computer:\n${url}\n`);
     const authorizationCode = await callback.wait(deadline, signal);
-    return { ...transaction, flow: "loopback", deadline, authorizationCode };
-  } finally {
+    const pending: PendingAuthorization = { ...transaction, flow: "loopback", deadline, authorizationCode };
+    return { pending, callback };
+  } catch (error) {
+    callback.finish(false);
     callback.close();
+    throw error;
   }
 }
 
@@ -329,15 +334,18 @@ function importPrivateKey(value: string) {
   }
 }
 
-export async function authorizeGoogle(machineOutput = false): Promise<string> {
+export async function authorizeGoogle(): Promise<string> {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   process.once("SIGINT", cancel);
+  let callback: Awaited<ReturnType<typeof listenForAuthorization>> | undefined;
   try {
     const installationId = await getInstallationId();
     let pending = await pendingAuthorization(installationId);
     if (!pending) {
-      pending = await beginAuthorization(installationId, controller.signal);
+      const started = await beginAuthorization(installationId, controller.signal);
+      pending = started.pending;
+      callback = started.callback;
       await persist(pending);
     }
     const path = `${AUTHORIZATION_PATH}/${pending.transactionId}`;
@@ -345,7 +353,8 @@ export async function authorizeGoogle(machineOutput = false): Promise<string> {
       codeVerifier: pending.codeVerifier,
       authorizationCode: pending.authorizationCode,
     };
-    const data = await post(`${path}/exchange`, proof, pending.deadline, controller.signal);
+    const data = pending.delivery ??
+      await post(`${path}/exchange`, proof, pending.deadline, controller.signal);
     const email = data.accountEmail;
     if (
       typeof email !== "string" ||
@@ -354,8 +363,32 @@ export async function authorizeGoogle(machineOutput = false): Promise<string> {
     )
       throw invalidResponse();
     pending.deadline = checkedExpiry(data.expiresAt, pending.deadline);
-    const key = decryptKey(data, importPrivateKey(pending.privateKey));
-    await credentials.save(key);
+    let key: string;
+    if (data.status === "existing") {
+      const saved = await credentials.read();
+      const keyId = data.keyId;
+      if (typeof keyId !== "string" || !/^[a-f0-9]{8}$/.test(keyId) ||
+          data.encryptedApiKey !== null || data.encryption !== null) throw invalidResponse();
+      if (!saved?.startsWith(`nrs_live_${keyId}_`)) {
+        await authorizationStorage.remove().catch(() => undefined);
+        throw authError(
+          "installation_already_authorized",
+          "This installation has a key in your account. Revoke it in the Developer Console to issue a replacement.",
+          WEB_PAGES.keys,
+        );
+      }
+      key = saved;
+    } else {
+      if (data.status !== "issued") throw invalidResponse();
+      key = decryptKey(data, importPrivateKey(pending.privateKey));
+      if (!pending.delivery) {
+        // If the OS key write fails, resume from the ciphertext already delivered to this CLI.
+        pending.delivery = data;
+        await persist(pending);
+      }
+      await credentials.save(key);
+    }
+    callback?.finish(true);
     try {
       const acknowledgementDeadline = Math.min(pending.deadline, Date.now() + 4_000);
       await post(`${path}/acknowledge`, proof, acknowledgementDeadline, controller.signal);
@@ -369,8 +402,7 @@ export async function authorizeGoogle(machineOutput = false): Promise<string> {
     process.stderr.write(
       `\nNetRiskScan CLI\n\nGoogle Authentication Successful\n\nAccount      : ${email}\nKey Status   : Active\nLocal Config : Saved\n`,
     );
-    if (machineOutput) process.stderr.write(`API Key      : ${redactApiKey(key)}\n`);
-    else process.stdout.write(`API Key      : ${key}\n\n`);
+    process.stderr.write(`API Key      : ${redactApiKey(key)}\n`);
     return key;
   } catch (error) {
     if (controller.signal.aborted)
@@ -391,6 +423,8 @@ export async function authorizeGoogle(machineOutput = false): Promise<string> {
     }
     throw error;
   } finally {
+    callback?.finish(false);
+    callback?.close();
     process.removeListener("SIGINT", cancel);
   }
 }

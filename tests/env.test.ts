@@ -92,7 +92,7 @@ describe("CLI credential precedence", () => {
       Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
       vi.stubEnv("CI", "true");
       await expect(requireSession({})).rejects.toMatchObject({ code: "api_key_required" });
-      expect(vi.mocked(authorizeGoogle).mock.calls).toEqual([[false], [true], [true]]);
+      expect(vi.mocked(authorizeGoogle).mock.calls).toEqual([[], [], []]);
       expect(fetch).not.toHaveBeenCalled();
     } finally {
       if (originalInput) Object.defineProperty(process.stdin, "isTTY", originalInput);
