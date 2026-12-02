@@ -126,7 +126,7 @@ export async function listenForAuthorization(state: string) {
       if (success) {
         browserResponse.writeHead(200).end(
           "NetRiskScan CLI Authorization Successful\n\n" +
-          "Your account has been authenticated and an API key has been issued.\n\n" +
+          "Your account has been authenticated and the CLI has an API key.\n\n" +
           "You can close this window and return to your terminal.\n",
         );
       } else {

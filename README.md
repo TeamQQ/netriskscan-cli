@@ -33,12 +33,12 @@ Use the CLI for investigations and operational tasks. Use the TypeScript client 
 npx netriskscan-cli check 8.8.8.8
 ```
 
-With a configured key, the lookup runs immediately. When automatic Google sign-in is
-available, the CLI opens your browser if an interactive command has no key—or if a
-saved key becomes invalid, expired, or revoked (for example, after deleting your
-developer account). Complete Google sign-in once. The browser returns to the CLI on
-`127.0.0.1`, and the CLI saves the new key in the OS credential store and resumes the
-original query with its existing options and output format.
+With a valid configured key, the lookup runs immediately. When an interactive
+command's environment key is rejected, the CLI tries the key saved in the OS
+credential store. If no local key works and automatic Google sign-in is available,
+the CLI opens your browser. After sign-in returns to the CLI on `127.0.0.1`, the
+CLI resumes the query if a key is available. Automatic issuance is reserved for
+accounts without an active key.
 
 The loopback endpoint requires the current NetRiskScan service. With an existing key
 you can continue using the CLI on a headless device or against an older deployment.
@@ -149,7 +149,7 @@ each invocation. `auth save` sets the variable within its own process.
 
 The CLI stores the new API key in your OS credential store and displays the newly
 issued key in interactive human terminals (never in `--json`/`--jsonl` or on
-subsequent normal queries). Existing installations reuse the matching saved key.
+subsequent normal queries). An account with an active key can reuse that key.
 
 ### Automatic authentication recovery
 
@@ -158,12 +158,13 @@ recoverable authentication error (`invalid_api_key`, `api_key_invalid`,
 `api_key_required`, `api_key_expired`, or `api_key_revoked`) for a stored key or
 `NETRISKSCAN_API_KEY`:
 
-- Invalid CLI-managed local credentials are cleared automatically.
-- The CLI opens Google sign-in in your default browser once per command.
-- After sign-in, the new API key is saved in the OS credential store and used to
-  retry the original request once with all original flags and arguments preserved.
-- If `NETRISKSCAN_API_KEY` is set in your shell, the current request uses the new
-  key and prints a reminder to unset or update the environment variable.
+- If the environment key is rejected, the CLI tries the key in the OS credential
+  store. If it works, the command continues without opening Google sign-in.
+- If neither key works, the CLI clears any rejected CLI-managed key and opens
+  Google sign-in once. It uses the available key to retry the original request
+  with all original flags and arguments preserved.
+- If the environment key is stale, unset or update `NETRISKSCAN_API_KEY` to skip
+  the failed attempt on later commands.
 - Explicit `--api-key`, non-interactive/CI terminals, quota exhaustion
   (`quota_exceeded`), plan/scope errors (`subscription_required`,
   `scope_not_allowed`), account restrictions (`api_key_disabled`,
@@ -171,9 +172,10 @@ recoverable authentication error (`invalid_api_key`, `api_key_invalid`,
   sign-in.
 
 The loopback flow uses a random state, PKCE S256, and RSA-encrypted key delivery.
-The OS credential store holds the key and any pending delivery proof. If you remove
-the local key while the installation's server key is still active, manage the key
-in the Developer Console before authorizing a replacement.
+The OS credential store holds the key and any pending delivery proof. If an
+account has an active key but this computer lacks a copy, use `netriskscan auth save`
+with a copy of a valid key. The server stores a one-way hash and cannot download
+the original key again.
 
 ## CLI and TypeScript integration
 
@@ -883,13 +885,12 @@ account and redirects to the registered URI with `state` and a one-time `code`
 (32 bytes encoded as base64url). It can instead return `state` and an OAuth
 `error` such as `access_denied`. The CLI exchanges the code by posting
 `{ codeVerifier, authorizationCode }` to `/v1/cli/authorization/loopback/{id}/exchange`.
-The server verifies the PKCE proof, expiry, and code use, then issues a key bound
-to the installation. An `issued` response contains `accountEmail`, `keyId`, `encryptedApiKey` (base64),
-`encryption: "RSA-OAEP-256"`, and `expiresAt`. An `existing` response identifies the
-installation's stored Key ID and carries no ciphertext. The code is redeemable once.
-After saving the key, the CLI acknowledges delivery. If the server response was lost
-or the existing local key is unavailable, revoke the installation key in the Developer
-Console and sign in again.
+The server verifies the PKCE proof, expiry, and code use. If the account has no
+active key, it can issue an installation-bound key. An `issued` response contains
+`accountEmail`, `keyId`, `encryptedApiKey` (base64), `encryption: "RSA-OAEP-256"`,
+and `expiresAt`. An `existing` response identifies an active account key and carries
+no ciphertext. The code is redeemable once. After saving or finding the matching
+key, the CLI acknowledges delivery.
 
 The [OpenAPI contract](https://www.netriskscan.com/assets/paid-api-v1.yaml) also
 documents the server-side batch endpoint. Key creation, rotation, and revocation

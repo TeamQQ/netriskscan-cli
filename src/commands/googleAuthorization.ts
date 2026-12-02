@@ -208,7 +208,7 @@ async function post(
     if (code === "installation_already_authorized" || code === "key_limit_reached") {
       throw authError(
         code,
-        "This account already has a key for this installation or has reached its key limit. Manage your keys in the Developer Console.",
+        "This account already has an API key or has reached its key limit. Use a valid key with `netriskscan auth save` or NETRISKSCAN_API_KEY.",
         WEB_PAGES.keys,
       );
     }
@@ -377,10 +377,9 @@ export async function authorizeGoogle(options: AuthorizeGoogleOptions = {}): Pro
       if (typeof keyId !== "string" || !/^[a-f0-9]{8}$/.test(keyId) ||
           data.encryptedApiKey !== null || data.encryption !== null) throw invalidResponse();
       if (!saved?.startsWith(`nrs_live_${keyId}_`)) {
-        await authorizationStorage.remove().catch(() => undefined);
         throw authError(
           "installation_already_authorized",
-          "This installation has a key in your account. Revoke it in the Developer Console to issue a replacement.",
+          "Your account already has an API key. Use a copy of a valid key with `netriskscan auth save` or NETRISKSCAN_API_KEY. Existing keys cannot be downloaded again.",
           WEB_PAGES.keys,
         );
       }
@@ -434,6 +433,8 @@ export async function authorizeGoogle(options: AuthorizeGoogleOptions = {}): Pro
         "already_delivered",
         "authorization_code_used",
         "key_unavailable",
+        "installation_already_authorized",
+        "key_limit_reached",
       ].includes(error.code)
     ) {
       await authorizationStorage.remove().catch(() => undefined);

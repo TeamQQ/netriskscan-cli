@@ -147,6 +147,7 @@ export async function requireSession(options: CommandOptions, setup = true) {
   let selectedKey = key;
   let selectedSource: KeySource = keySource;
   let client = createClient(key, options);
+  let savedFallback: Promise<string | null> | undefined;
   let recoveryAttempted = false;
   let replacement: Promise<NetRiskScanClient> | undefined;
 
@@ -168,8 +169,9 @@ export async function requireSession(options: CommandOptions, setup = true) {
       context?: SessionRequestContext,
     ): Promise<T> {
       if (replacement) return operation(await replacement);
+      const attemptedClient = client;
       try {
-        return await operation(client);
+        return await operation(attemptedClient);
       } catch (error) {
         if (!(error instanceof NetRiskScanApiError)) throw error;
         if (isMonthlyQuotaError(error.code)) {
@@ -183,10 +185,11 @@ export async function requireSession(options: CommandOptions, setup = true) {
         if (!isRecoverableAuthError(error.status, error.code)) {
           throw error;
         }
-        state = "CredentialInvalid";
         if (replacement) {
           return operation(await replacement);
         }
+        if (attemptedClient !== client) return this.request(operation, context);
+        state = "CredentialInvalid";
         if (
           !mayAuthorize ||
           authorizedInitially ||
@@ -194,6 +197,24 @@ export async function requireSession(options: CommandOptions, setup = true) {
           selectedSource === "argument"
         ) {
           throw error;
+        }
+        if (selectedSource === "environment") {
+          savedFallback ??= credentials.read().catch((storeError: unknown) => {
+            if (!(storeError instanceof CredentialStoreUnavailable)) throw storeError;
+            return null;
+          });
+          const saved = await savedFallback;
+          if (replacement || attemptedClient !== client) return this.request(operation, context);
+          if (saved && saved !== selectedKey) {
+            client = createClient(saved, options);
+            selectedKey = saved;
+            selectedSource = "os_credential_store";
+            state = "Authenticated";
+            process.stderr.write(
+              "NETRISKSCAN_API_KEY in your environment is invalid or expired. Trying the saved API key.\n",
+            );
+            return this.request(operation, context);
+          }
         }
         replacement ??= (async () => {
           recoveryAttempted = true;

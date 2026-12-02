@@ -248,7 +248,7 @@ describe("Google authorization and the original risk command", () => {
     expect(browserResponse?.status).toBe(200);
     expect(await browserResponse?.text()).toBe(
       "NetRiskScan CLI Authorization Successful\n\n" +
-      "Your account has been authenticated and an API key has been issued.\n\n" +
+      "Your account has been authenticated and the CLI has an API key.\n\n" +
       "You can close this window and return to your terminal.\n",
     );
     expect(first.stderr).toContain("Account: fixture@example.com");
@@ -326,6 +326,7 @@ describe("Google authorization and the original risk command", () => {
     expect(service.issued).toBe(0);
     expect(credentials.save).not.toHaveBeenCalled();
     expect((await service.browserResult)?.status).toBe(400);
+    expect(pending).toBeNull();
   });
 
   it("reuses a saved delivery if authorization cleanup failed after acknowledgement", async () => {
@@ -481,6 +482,22 @@ describe("Google authorization and the original risk command", () => {
     expect(process.env.NETRISKSCAN_API_KEY).toBe("stale_env_key");
     expect(savedKey).toBe(key);
     expect(service.riskHeaders).toEqual(["Bearer stale_env_key", `Bearer ${key}`]);
+  });
+
+  it("reuses the valid saved key when the environment key is rejected", async () => {
+    vi.stubEnv("NETRISKSCAN_API_KEY", "stale_env_key");
+    savedKey = key;
+    const service = api({ firstRiskError: "invalid_api_key" });
+
+    const result = await run("--json");
+
+    expect(result.exit).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(risk);
+    expect(result.stderr).not.toContain(key);
+    expect(service.riskHeaders).toEqual(["Bearer stale_env_key", `Bearer ${key}`]);
+    expect(service.exchangeBodies).toHaveLength(0);
+    expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+    expect(credentials.save).not.toHaveBeenCalled();
   });
 
   it("does not silently switch accounts when --api-key is explicitly passed in interactive mode", async () => {
