@@ -1,3 +1,10 @@
+## [2.3.1](https://github.com/TeamQQ/netriskscan-cli/compare/v2.3.0...v2.3.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **auth:** reuse a saved key before Google recovery ([ae3f0c4](https://github.com/TeamQQ/netriskscan-cli/commit/ae3f0c4c6cdf45e62665995e2708435a4d993d0f))
+
 # [2.3.0](https://github.com/TeamQQ/netriskscan-cli/compare/v2.2.0...v2.3.0) (2026-12-02)
 
 
