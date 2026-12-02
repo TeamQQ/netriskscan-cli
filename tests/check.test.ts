@@ -124,7 +124,7 @@ async function runCheck(args: string[]): Promise<string> {
 
 describe("check --json", () => {
   beforeEach(() => {
-    delete process.env.NETRISKSCAN_API_KEY;
+    process.env.NETRISKSCAN_API_KEY = "test_cli_key";
     process.exitCode = undefined;
     vi.stubGlobal("fetch", vi.fn());
   });
@@ -287,7 +287,7 @@ describe("check --json", () => {
 
 describe("check human output over a P0 response", () => {
   beforeEach(() => {
-    delete process.env.NETRISKSCAN_API_KEY;
+    process.env.NETRISKSCAN_API_KEY = "test_cli_key";
     process.exitCode = undefined;
     vi.stubGlobal("fetch", vi.fn());
   });
@@ -333,7 +333,7 @@ describe("check human output over a P0 response", () => {
  */
 describe("CI policy is unaffected by reasons and location", () => {
   beforeEach(() => {
-    delete process.env.NETRISKSCAN_API_KEY;
+    process.env.NETRISKSCAN_API_KEY = "test_cli_key";
     process.exitCode = undefined;
     vi.stubGlobal("fetch", vi.fn());
   });

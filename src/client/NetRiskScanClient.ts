@@ -1,4 +1,9 @@
-import { NetRiskScanApiError, NetRiskScanConfigError, NetRiskScanNetworkError } from "./errors.js";
+import {
+  isMonthlyQuotaError,
+  NetRiskScanApiError,
+  NetRiskScanConfigError,
+  NetRiskScanNetworkError,
+} from "./errors.js";
 import { generateRequestId, isValidRequestId, parseQuota, parseRateLimit } from "./headers.js";
 import { computeBackoffMs, isRetryableFailure, sleep } from "./retry.js";
 import type { AnonymousLimitInfo } from "./errors.js";
@@ -11,12 +16,21 @@ import type {
   UsageResponse,
 } from "./types.js";
 
-const DEFAULT_BASE_URL = "https://api.netriskscan.com";
+export const DEFAULT_BASE_URL = "https://api.netriskscan.com";
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_RETRIES = 3;
 
 function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === "AbortError";
+}
+
+function quotaResetAt(headers: Headers, seconds?: number): string | undefined {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return undefined;
+  const responseDate = Date.parse(headers.get("date") ?? "");
+  const reset = new Date(
+    (Number.isFinite(responseDate) ? responseDate : Date.now()) + seconds * 1000,
+  );
+  return Number.isFinite(reset.getTime()) ? reset.toISOString() : undefined;
 }
 
 async function safeJson(res: Response): Promise<ApiErrorBody | undefined> {
@@ -95,6 +109,10 @@ export class NetRiskScanClient {
     return this.request<UsageResponse>("/v1/usage", options);
   }
 
+  private redact(value: string): string {
+    return this.apiKey ? value.replaceAll(this.apiKey, "[REDACTED]") : value;
+  }
+
   private async request<T>(path: string, options: RequestOptions): Promise<ApiResult<T>> {
     const requestId =
       options.requestId && isValidRequestId(options.requestId)
@@ -123,12 +141,13 @@ export class NetRiskScanClient {
         const res = await fetch(`${this.baseUrl}${path}`, {
           method: "GET",
           headers,
+          redirect: this.apiKey ? "error" : "follow",
           signal: timeoutController.signal,
         });
 
         const rateLimit = parseRateLimit(res.headers);
         const quota = parseQuota(res.headers);
-        const responseRequestId = res.headers.get("x-request-id") ?? requestId;
+        const responseRequestId = this.redact(res.headers.get("x-request-id") ?? requestId);
 
         if (res.ok) {
           const data = (await res.json()) as T;
@@ -137,20 +156,26 @@ export class NetRiskScanClient {
 
         const body = await safeJson(res);
         const retryAfterHeader = res.headers.get("retry-after");
-        const retryAfter = retryAfterHeader !== null ? Number(retryAfterHeader) : undefined;
+        const delay = retryAfterHeader?.trim() ? Number(retryAfterHeader) : NaN;
+        const retryAfter = Number.isFinite(delay) && delay >= 0 ? delay : undefined;
+        const code = body?.error?.code ?? "unknown_error";
 
-        if (isRetryableFailure(res.status, body?.error?.code) && attempt < this.maxRetries) {
+        if (isRetryableFailure(res.status, code) && attempt < this.maxRetries) {
           attempt += 1;
           await sleep(computeBackoffMs(attempt, retryAfter));
           continue;
         }
 
-        throw new NetRiskScanApiError(body?.error?.message ?? res.statusText, {
+        throw new NetRiskScanApiError(this.redact(body?.error?.message ?? res.statusText), {
           status: res.status,
-          code: body?.error?.code ?? "unknown_error",
-          requestId: body?.error?.requestId ?? responseRequestId,
+          code: this.redact(code),
+          requestId: this.redact(body?.error?.requestId ?? responseRequestId),
           retryAfter,
           anonymousUsage: parseAnonymousLimitInfo(body),
+          quota: isMonthlyQuotaError(code) ? quota : undefined,
+          quotaResetAt: isMonthlyQuotaError(code)
+            ? quotaResetAt(res.headers, retryAfter)
+            : undefined,
         });
       } catch (err) {
         if (err instanceof NetRiskScanApiError) {
@@ -166,7 +191,7 @@ export class NetRiskScanClient {
           });
         }
         throw new NetRiskScanNetworkError(
-          err instanceof Error ? err.message : "Network request failed",
+          err instanceof Error ? this.redact(err.message) : "Network request failed",
           {
             cause: err,
             requestId,

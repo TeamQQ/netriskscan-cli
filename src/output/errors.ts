@@ -1,55 +1,119 @@
 import chalk from "chalk";
-import type {
+import {
+  isMonthlyQuotaError,
   NetRiskScanApiError,
-  NetRiskScanConfigError,
   NetRiskScanNetworkError,
 } from "../client/errors.js";
+import type { QuotaInfo } from "../client/types.js";
+import { WEB_PAGES } from "../utils/browser.js";
+import { ExitCode, exitCodeForApiErrorCode, type ExitCodeValue } from "../utils/exitCode.js";
 import { formatNumber, formatUtcTimestamp, row } from "./format.js";
+import { printJson } from "./json.js";
+import { printJsonLine } from "./jsonl.js";
 
-/** Used only when the server did not send its own `signupUrl`. */
-const SIGNUP_URL = "https://www.netriskscan.com/developer/register";
-
-export function printConfigError(err: NetRiskScanConfigError): void {
-  process.stderr.write(`Error: ${err.message}\n`);
-  if (err.message.includes("API key")) {
-    process.stderr.write(
-      "\nGet a free API key (no credit card required): https://www.netriskscan.com\n",
-    );
+export class CliError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly exitCode: ExitCodeValue,
+    readonly url?: string,
+  ) {
+    super(message);
   }
 }
 
-/**
- * The anonymous trial running out is an ordinary end-of-trial moment, not a protocol fault, so it
- * gets its own renderer instead of the `Code / Status / Message` dump. It tells the reader what
- * they have, when it comes back, and where to get more.
- */
-export function printAnonymousLimitError(err: NetRiskScanApiError): void {
-  const usage = err.anonymousUsage;
-  const lines = [
-    "",
-    chalk.bold("NetRiskScan"),
-    "",
-    chalk.yellow("Anonymous daily trial limit reached."),
-    "",
-  ];
+interface ErrorInfo {
+  code: string;
+  message: string;
+  status?: number;
+  requestId?: string;
+  retryAfter?: number;
+  quota?: QuotaInfo;
+  plan?: string;
+  resetAt?: string;
+  upgradeUrl?: string;
+  url?: string;
+}
 
-  const usageLines: string[] = [
-    // The request that returned this error was refused, so nothing is left regardless of what the
-    // body reports; `remaining` is only trusted when the server actually sent it.
-    row("Available", formatNumber(typeof usage?.remaining === "number" ? usage.remaining : 0)),
-  ];
-  if (typeof usage?.dailyLimit === "number") {
-    usageLines.push(row("Daily Limit", formatNumber(usage.dailyLimit)));
+export interface CommandFailure {
+  exitCode: ExitCodeValue;
+  info: ErrorInfo;
+  cause: unknown;
+}
+
+export function commandFailure(cause: unknown): CommandFailure {
+  if (cause instanceof NetRiskScanApiError) {
+    return {
+      cause,
+      exitCode: exitCodeForApiErrorCode(cause.code),
+      info: {
+        code: cause.code,
+        message: cause.message,
+        status: cause.status,
+        requestId: cause.requestId,
+        retryAfter: cause.retryAfter,
+        quota:
+          cause.quota && Object.values(cause.quota).some((value) => value !== undefined)
+            ? cause.quota
+            : undefined,
+        resetAt: cause.quotaResetAt,
+        upgradeUrl: isMonthlyQuotaError(cause.code) ? WEB_PAGES.plans : undefined,
+      },
+    };
   }
-  const reset = formatUtcTimestamp(usage?.resetAt);
-  if (reset !== undefined) {
-    usageLines.push(row("Reset", reset));
+  if (cause instanceof NetRiskScanNetworkError) {
+    return {
+      cause,
+      exitCode: ExitCode.ApiError,
+      info: { code: "network_error", message: cause.message, requestId: cause.requestId },
+    };
   }
+  if (cause instanceof CliError) {
+    return {
+      cause,
+      exitCode: cause.exitCode,
+      info: { code: cause.code, message: cause.message, url: cause.url },
+    };
+  }
+  return {
+    cause,
+    exitCode: ExitCode.GeneralError,
+    info: {
+      code: "cli_error",
+      message: cause instanceof Error ? cause.message : "Unexpected CLI error.",
+    },
+  };
+}
 
-  lines.push(chalk.bold("Usage"), ...usageLines, "");
-  lines.push(chalk.bold("Get more queries"), usage?.signupUrl || SIGNUP_URL, "");
-
-  process.stderr.write(`${lines.join("\n")}\n`);
+export function reportFailure(
+  failure: CommandFailure,
+  options: { json?: boolean; jsonl?: boolean; debug?: boolean } = {},
+): void {
+  const { info, cause } = failure;
+  if (options.jsonl) {
+    printJsonLine({ error: info });
+  } else if (options.json) {
+    printJson({ error: info });
+  } else if (isMonthlyQuotaError(info.code)) {
+    const lines = ["", chalk.yellow("Monthly API quota exceeded.")];
+    if (info.plan) lines.push(row("Current plan", info.plan));
+    if (info.quota?.limit !== undefined)
+      lines.push(row("Monthly limit", formatNumber(info.quota.limit)));
+    if (info.quota?.used !== undefined) lines.push(row("Used", formatNumber(info.quota.used)));
+    if (info.quota?.remaining !== undefined)
+      lines.push(row("Remaining", formatNumber(info.quota.remaining)));
+    const reset = formatUtcTimestamp(info.resetAt);
+    if (reset) lines.push(row("Resets", reset));
+    lines.push("", "For more quota, run npx netriskscan-cli upgrade", info.upgradeUrl ?? "", "");
+    process.stderr.write(lines.join("\n"));
+  } else if (cause instanceof NetRiskScanApiError) {
+    printApiError(cause, options);
+  } else if (cause instanceof NetRiskScanNetworkError) {
+    printNetworkError(cause, options);
+  } else {
+    process.stderr.write(`Error: ${info.message}\n`);
+    if (info.url) process.stderr.write(`${info.url}\n`);
+  }
 }
 
 const LABEL_WIDTH = 11;

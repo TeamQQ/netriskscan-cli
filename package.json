@@ -1,7 +1,7 @@
 {
   "name": "netriskscan-cli",
-  "version": "1.6.2",
-  "description": "Official NetRiskScan CLI and TypeScript client for IP reputation, proxy/VPN/Tor signals, datacenter detection, and network intelligence via the Developer API.",
+  "version": "2.0.0",
+  "description": "Official NetRiskScan CLI and TypeScript client for IP reputation and network intelligence, with secure CLI API key storage and monthly quota reporting.",
   "keywords": [
     "netriskscan",
     "ip-intelligence",
@@ -41,7 +41,7 @@
     }
   },
   "bin": {
-    "netriskscan": "./dist/cli.js"
+    "netriskscan": "dist/cli.js"
   },
   "files": [
     "dist",
@@ -81,5 +81,8 @@
     "typescript": "^5.5.4",
     "typescript-eslint": "^8.3.0",
     "vitest": "^2.0.5"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "2.1.2"
   }
 }

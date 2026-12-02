@@ -6,6 +6,8 @@ import { Command, CommanderError } from "commander";
 import { registerCheckCommand } from "./commands/check.js";
 import { registerUsageCommand } from "./commands/usage.js";
 import { registerBatchCommand } from "./commands/batch.js";
+import { registerAuthCommand } from "./commands/auth.js";
+import { registerBillingCommands } from "./commands/billing.js";
 import { ExitCode } from "./utils/exitCode.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -18,24 +20,27 @@ const program = new Command();
 program
   .name("netriskscan")
   .description(
-    "Query IP risk, network intelligence and reputation data from the NetRiskScan Developer API.",
+    "Query IP risk and network intelligence, manage your API key, and view developer quota.",
   )
   .version(pkg.version, "-V, --version", "Show the CLI version")
   .addHelpText(
     "after",
     `
 Examples:
-  $ netriskscan check 1.1.1.1                 # no account or API key needed
+  $ netriskscan check 1.1.1.1
   $ netriskscan check 1.1.1.1 --json
-  $ netriskscan usage                         # needs an API key
+  $ netriskscan quota
   $ netriskscan batch ips.txt --jsonl
+  $ netriskscan auth status
+  $ netriskscan upgrade
 
-check and batch work with no setup at all: without an API key they use the
-anonymous daily trial, metered by public IP. The server reports how many
-requests are left; the CLI never estimates it.
+Developer API requires a valid API Key. Credentials are resolved from
+--api-key, NETRISKSCAN_API_KEY, then the OS credential store.
+Without a key, an interactive query opens the Developer Console for setup.
+Sign in there, create a key and run "netriskscan auth save".
 
 Environment variables:
-  NETRISKSCAN_API_KEY      Optional for check/batch; required for account usage.
+  NETRISKSCAN_API_KEY      Supply a Developer API key from a secret manager in CI.
 
 NetRiskScan provides diagnostic network intelligence. Results should not be
 treated as proof of malicious activity or used as the sole basis for legal,
@@ -48,6 +53,8 @@ Learn more: https://github.com/TeamQQ/netriskscan-cli
 registerCheckCommand(program);
 registerUsageCommand(program);
 registerBatchCommand(program);
+registerAuthCommand(program);
+registerBillingCommands(program);
 
 program.exitOverride();
 

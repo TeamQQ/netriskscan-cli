@@ -1,21 +1,24 @@
 import type { Command } from "commander";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
-import { NetRiskScanClient } from "../client/NetRiskScanClient.js";
-import { NetRiskScanApiError, NetRiskScanNetworkError } from "../client/errors.js";
-import type { AnonymousLimitInfo } from "../client/errors.js";
-import type { IpRiskResponse } from "../client/types.js";
-import { resolveOptionalApiKey, resolveBaseUrl } from "../utils/env.js";
+import { isMonthlyQuotaError, NetRiskScanApiError } from "../client/errors.js";
+import type { IpRiskResponse, QuotaInfo } from "../client/types.js";
 import { isValidIp } from "../utils/ip.js";
 import { runPool } from "../utils/pool.js";
 import { ExitCode, exitCodeForApiErrorCode, type ExitCodeValue } from "../utils/exitCode.js";
 import { printJsonLine } from "../output/jsonl.js";
 import { renderBatchTable } from "../output/table.js";
+import { CliError, commandFailure, reportFailure } from "../output/errors.js";
+import { warnAboutQuota } from "../utils/quotaWarnings.js";
+import {
+  isOfficialApi,
+  offerQuotaUpgrade,
+  quotaFailure,
+  requireSession,
+  runCommand,
+  type CommandOptions,
+} from "./session.js";
 
-/**
- * Client-side batch only: sends individual `GET /v1/ip-risk/{ip}` requests with controlled
- * concurrency. There is currently no server-side batch endpoint - do not call one.
- */
 const MAX_CONCURRENCY = 20;
 const DEFAULT_CONCURRENCY = 5;
 
@@ -23,31 +26,26 @@ export interface BatchItemError {
   code: string;
   message: string;
   requestId?: string;
-  /** Present on `anonymous_daily_limit_reached`, so the summary can report the real allowance. */
-  anonymousUsage?: AnonymousLimitInfo;
+  quota?: QuotaInfo;
+  plan?: string;
+  resetAt?: string;
+  upgradeUrl?: string;
+  attempted?: false;
 }
 
 export type BatchItemResult =
   | { ip: string; ok: true; result: IpRiskResponse }
   | { ip: string; ok: false; error: BatchItemError };
 
-interface BatchOptions {
-  apiKey?: string;
-  baseUrl?: string;
+interface BatchOptions extends CommandOptions {
   concurrency: string;
-  jsonl?: boolean;
-  timeout: string;
-  maxRetries: string;
 }
 
 export function registerBatchCommand(program: Command): void {
   program
     .command("batch <file>")
     .description("Check multiple IP addresses (client-side batch over GET /v1/ip-risk/{ip})")
-    .option(
-      "--api-key <key>",
-      "NetRiskScan API key (optional; uses the anonymous trial when omitted)",
-    )
+    .option("--api-key <key>", "Developer API key (overrides the environment and OS store)")
     .option("--base-url <url>", "Override the API base URL (advanced)")
     .option(
       "--concurrency <n>",
@@ -61,14 +59,8 @@ export function registerBatchCommand(program: Command): void {
       "after",
       `
 Notes:
-  This is a client-side batch: it sends individual GET /v1/ip-risk/{ip}
-  requests with controlled concurrency. NetRiskScan does not currently
-  offer a server-side batch endpoint. Make sure the selected concurrency
-  complies with the limits shown in your NetRiskScan Developer Dashboard.
-
-  An API key is optional. Without an API key, requests use the anonymous daily
-  trial, metered by public IP. How many remain is decided by the server, not by
-  this CLI, and is reported in the summary after the table.
+  Developer API requires a valid API Key. This command sends individual
+  GET /v1/ip-risk/{ip} requests using the selected concurrency.
 
 Input format:
   One IP per line. Blank lines and lines starting with # are ignored.
@@ -80,7 +72,7 @@ Examples:
 `,
     )
     .action(async (file: string, options: BatchOptions) => {
-      await runBatch(file, options);
+      await runCommand(options, () => runBatch(file, options));
     });
 }
 
@@ -109,41 +101,17 @@ function parseConcurrency(value: string): number {
   return Math.floor(n);
 }
 
-function toBatchError(err: unknown): BatchItemError {
-  if (err instanceof NetRiskScanApiError) {
-    return {
-      code: err.code,
-      message: err.message,
-      requestId: err.requestId,
-      anonymousUsage: err.anonymousUsage,
-    };
-  }
-  if (err instanceof NetRiskScanNetworkError) {
-    return { code: "network_error", message: err.message, requestId: err.requestId };
-  }
-  return { code: "unknown_error", message: err instanceof Error ? err.message : String(err) };
-}
-
 async function runBatch(file: string, options: BatchOptions): Promise<void> {
   const ips = await readIps(file);
   if (ips.length === 0) {
-    process.stderr.write("Error: no IP addresses found in input.\n");
-    process.exitCode = ExitCode.InvalidArgument;
-    return;
+    throw new CliError("empty_input", "No IP addresses found in input.", ExitCode.InvalidArgument);
   }
 
-  // No key means the anonymous trial. The CLI deliberately does not pre-check the input length
-  // against a daily allowance: it cannot know how much of today's allowance was already spent,
-  // and only the server can.
-  const client = new NetRiskScanClient({
-    apiKey: resolveOptionalApiKey(options.apiKey),
-    baseUrl: resolveBaseUrl(options.baseUrl),
-    timeout: Number(options.timeout),
-    maxRetries: Number(options.maxRetries),
-  });
-
+  const { key, client } = await requireSession(options, file !== "-");
   const concurrency = parseConcurrency(options.concurrency);
-
+  let strongestQuota: QuotaInfo | undefined;
+  let blocked: NetRiskScanApiError | undefined;
+  let quotaBlock: NetRiskScanApiError | undefined;
   const results = await runPool(ips, concurrency, async (ip): Promise<BatchItemResult> => {
     if (!isValidIp(ip)) {
       return {
@@ -152,23 +120,57 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
         error: { code: "invalid_ip", message: `"${ip}" is not a valid IPv4 or IPv6 address.` },
       };
     }
+    if (blocked) {
+      return {
+        ip,
+        ok: false,
+        error: {
+          code: blocked.code,
+          message: "Skipped after the server refused a preceding request.",
+          attempted: false,
+        },
+      };
+    }
     try {
-      const { data } = await client.checkIp(ip);
+      const { data, meta } = await client.checkIp(ip);
+      if (
+        meta.quota.remaining !== undefined &&
+        (strongestQuota?.remaining === undefined || meta.quota.remaining < strongestQuota.remaining)
+      ) {
+        strongestQuota = meta.quota;
+      }
       return { ip, ok: true, result: data };
     } catch (err) {
-      return { ip, ok: false, error: toBatchError(err) };
+      const { code, message, requestId } = commandFailure(err).info;
+      if (err instanceof NetRiskScanApiError) {
+        if (isMonthlyQuotaError(code)) {
+          quotaBlock ??= err;
+          blocked ??= err;
+        } else if (exitCodeForApiErrorCode(code) === ExitCode.AuthError) {
+          blocked ??= err;
+        }
+      }
+      return { ip, ok: false, error: { code, message, requestId } };
     }
   });
+  const failure = quotaBlock ? await quotaFailure(quotaBlock, client) : undefined;
 
   if (options.jsonl) {
     for (const item of results) {
+      if (failure && !item.ok && isMonthlyQuotaError(item.error.code)) {
+        const { quota, plan, resetAt, upgradeUrl } = failure.info;
+        Object.assign(item.error, { quota, plan, resetAt, upgradeUrl });
+      }
       printJsonLine(item);
     }
   } else {
     renderBatchTable(results);
+    if (failure) reportFailure(failure);
+    else if (strongestQuota && isOfficialApi(options)) await warnAboutQuota(key, strongestQuota);
   }
 
   process.exitCode = computeBatchExitCode(results);
+  if (failure && file !== "-") await offerQuotaUpgrade(failure.info.code, options);
 }
 
 function computeBatchExitCode(results: readonly BatchItemResult[]): ExitCodeValue {

@@ -1,3 +1,5 @@
+import type { QuotaInfo } from "./types.js";
+
 export const KNOWN_ERROR_CODES = [
   "invalid_ip",
   "invalid_request",
@@ -9,6 +11,7 @@ export const KNOWN_ERROR_CODES = [
   "feature_not_available",
   "rate_limit_exceeded",
   "quota_exceeded",
+  "monthly_quota_exceeded",
   "anonymous_daily_limit_reached",
   "temporarily_unavailable",
 ] as const;
@@ -20,6 +23,10 @@ export type KnownErrorCode = (typeof KNOWN_ERROR_CODES)[number];
  * `rate_limit_exceeded` it is never retried - see `isRetryableFailure`.
  */
 export const ANONYMOUS_DAILY_LIMIT_CODE = "anonymous_daily_limit_reached";
+
+export function isMonthlyQuotaError(code?: string): boolean {
+  return code === "quota_exceeded" || code === "monthly_quota_exceeded";
+}
 
 /**
  * Anonymous-trial allowance carried on a `429 anonymous_daily_limit_reached`.
@@ -56,6 +63,8 @@ export interface NetRiskScanApiErrorOptions {
   requestId?: string;
   retryAfter?: number;
   anonymousUsage?: AnonymousLimitInfo;
+  quota?: QuotaInfo;
+  quotaResetAt?: string;
 }
 
 /** Thrown when the Developer API responds with a non-2xx status. */
@@ -66,6 +75,8 @@ export class NetRiskScanApiError extends NetRiskScanError {
   readonly retryAfter?: number;
   /** Present when the server reported anonymous-trial allowance alongside the error. */
   readonly anonymousUsage?: AnonymousLimitInfo;
+  readonly quota?: QuotaInfo;
+  readonly quotaResetAt?: string;
 
   constructor(message: string, options: NetRiskScanApiErrorOptions) {
     super(message);
@@ -75,6 +86,8 @@ export class NetRiskScanApiError extends NetRiskScanError {
     this.requestId = options.requestId;
     this.retryAfter = options.retryAfter;
     this.anonymousUsage = options.anonymousUsage;
+    this.quota = options.quota;
+    this.quotaResetAt = options.quotaResetAt;
   }
 }
 

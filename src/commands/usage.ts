@@ -1,32 +1,20 @@
 import type { Command } from "commander";
 import ora from "ora";
-import { NetRiskScanClient } from "../client/NetRiskScanClient.js";
-import {
-  NetRiskScanApiError,
-  NetRiskScanConfigError,
-  NetRiskScanNetworkError,
-} from "../client/errors.js";
-import { resolveRequiredApiKey, resolveBaseUrl } from "../utils/env.js";
-import { ExitCode, exitCodeForApiErrorCode } from "../utils/exitCode.js";
 import { renderUsageResult, renderVerboseMeta } from "../output/human.js";
 import { printJson } from "../output/json.js";
-import { printApiError, printConfigError, printNetworkError } from "../output/errors.js";
+import { rearmQuotaWarnings } from "../utils/quotaWarnings.js";
+import { isOfficialApi, requireSession, runCommand, type CommandOptions } from "./session.js";
 
-interface UsageOptions {
-  apiKey?: string;
-  baseUrl?: string;
-  json?: boolean;
+interface UsageOptions extends CommandOptions {
   verbose?: boolean;
-  debug?: boolean;
-  timeout: string;
-  maxRetries: string;
 }
 
 export function registerUsageCommand(program: Command): void {
   program
     .command("usage")
-    .description("Show API usage and quota for the current billing period (requires an API key)")
-    .option("--api-key <key>", "NetRiskScan API key (required for this command)")
+    .alias("quota")
+    .description("Show API usage and quota for the current monthly quota period")
+    .option("--api-key <key>", "Developer API key (overrides the environment and OS store)")
     .option("--base-url <url>", "Override the API base URL (advanced)")
     .option("--json", "Output machine-readable JSON")
     .option("--verbose", "Show rate limit and request id")
@@ -37,39 +25,17 @@ export function registerUsageCommand(program: Command): void {
       "after",
       `
 Notes:
-  Requires a Developer API key. This reports Developer Account plan, billing
-  period and quota, which has no anonymous equivalent - unlike check and batch,
-  which work without a key.
+  Requires a Developer API key with the usage:read scope.
 `,
     )
     .action(async (options: UsageOptions) => {
-      await runUsage(options);
+      await runCommand(options, () => runUsage(options));
     });
 }
 
 async function runUsage(options: UsageOptions): Promise<void> {
-  const useJson = Boolean(options.json);
-
-  let apiKey: string;
-  try {
-    apiKey = resolveRequiredApiKey(options.apiKey);
-  } catch (err) {
-    if (err instanceof NetRiskScanConfigError) {
-      printConfigError(err);
-      process.exitCode = ExitCode.AuthError;
-      return;
-    }
-    throw err;
-  }
-
-  const client = new NetRiskScanClient({
-    apiKey,
-    baseUrl: resolveBaseUrl(options.baseUrl),
-    timeout: Number(options.timeout),
-    maxRetries: Number(options.maxRetries),
-  });
-
-  const spinner = useJson
+  const { key, client } = await requireSession(options);
+  const spinner = options.json
     ? undefined
     : ora({
         text: "Fetching usage...",
@@ -81,7 +47,7 @@ async function runUsage(options: UsageOptions): Promise<void> {
     const { data, meta } = await client.getUsage();
     spinner?.stop();
 
-    if (useJson) {
+    if (options.json) {
       printJson(data);
     } else {
       renderUsageResult(data);
@@ -89,18 +55,8 @@ async function runUsage(options: UsageOptions): Promise<void> {
         renderVerboseMeta(meta);
       }
     }
-  } catch (err) {
+    if (isOfficialApi(options)) await rearmQuotaWarnings(key, data.units, data.period.start);
+  } finally {
     spinner?.stop();
-    if (err instanceof NetRiskScanApiError) {
-      printApiError(err, { debug: options.debug });
-      process.exitCode = exitCodeForApiErrorCode(err.code);
-      return;
-    }
-    if (err instanceof NetRiskScanNetworkError) {
-      printNetworkError(err, { debug: options.debug });
-      process.exitCode = ExitCode.ApiError;
-      return;
-    }
-    throw err;
   }
 }

@@ -7,6 +7,7 @@ export default defineConfig({
   splitting: false,
   sourcemap: true,
   clean: true,
+  external: ["@napi-rs/keyring"],
   dts: { entry: "src/index.ts" },
   shims: false,
 });

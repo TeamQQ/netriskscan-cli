@@ -1,3 +1,12 @@
+## CLI authentication and quota migration
+
+- CLI queries now use authenticated Developer API access and retain success payloads and numeric exit codes.
+- Add OS credential storage with `auth save`, `auth show`, `auth status`, and `auth logout`.
+- Add `quota` as an alias for `usage`, quota warnings, and actionable quota exhaustion errors.
+- Add `upgrade` and `billing` browser entry points. Automatic Google credential delivery and
+  Stripe payment verification require backend CLI endpoints.
+- Set `NETRISKSCAN_API_KEY` in CI before moving from 1.x to 2.x.
+
 ## [1.6.2](https://github.com/TeamQQ/netriskscan-cli/compare/v1.6.1...v1.6.2) (2026-11-28)
 
 

@@ -1,4 +1,5 @@
 import chalk from "chalk";
+import { quotaUsagePercent } from "../utils/quotaWarnings.js";
 import type {
   IpLocation,
   IpRiskResponse,
@@ -9,7 +10,6 @@ import type {
   UsageResponse,
 } from "../client/types.js";
 import {
-  formatDate,
   formatGeoName,
   formatIndex,
   formatNullable,
@@ -263,12 +263,15 @@ export function renderUsageResult(data: UsageResponse): void {
   lines.push(row("Used", formatNumber(data.units.used)));
   lines.push(row("Remaining", formatNumber(data.units.remaining)));
   lines.push(row("Limit", formatNumber(data.units.limit)));
+  const percent = quotaUsagePercent(data.units);
+  if (percent !== undefined) lines.push(row("Used (%)", `${percent.toFixed(1)}%`));
   lines.push("");
   lines.push(chalk.bold("Rate limit"));
   lines.push(row("Requests / minute", formatNumber(data.rateLimit.requestsPerMinute)));
   lines.push("");
-  lines.push(chalk.bold("Billing period"));
-  lines.push(`${formatDate(data.period.start)} → ${formatDate(data.period.end)}`);
+  lines.push(chalk.bold("Monthly quota period"));
+  lines.push(row("Started", formatUtcTimestamp(data.period.start) ?? data.period.start));
+  lines.push(row("Resets", formatUtcTimestamp(data.period.end) ?? data.period.end));
 
   process.stdout.write(`${lines.join("\n")}\n`);
 }

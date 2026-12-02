@@ -19,6 +19,8 @@ describe("isRetryableFailure", () => {
   it("retries a per-minute 429 but never the anonymous daily limit", () => {
     expect(isRetryableFailure(429, "rate_limit_exceeded")).toBe(true);
     expect(isRetryableFailure(429, "anonymous_daily_limit_reached")).toBe(false);
+    expect(isRetryableFailure(429, "quota_exceeded")).toBe(false);
+    expect(isRetryableFailure(429, "monthly_quota_exceeded")).toBe(false);
   });
 
   it("keeps 503 retryable and 4xx non-retryable", () => {

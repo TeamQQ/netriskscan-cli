@@ -24,3 +24,30 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  credential-store:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          keychain="$RUNNER_TEMP/netriskscan-ci.keychain-db"
+          security create-keychain -p netriskscan-ci "$keychain"
+          security default-keychain -d user -s "$keychain"
+          security unlock-keychain -p netriskscan-ci "$keychain"
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dbus gnome-keyring
+          dbus-run-session -- bash -ec 'printf netriskscan-ci | gnome-keyring-daemon --unlock >/dev/null; node tests/native-keyring.mjs'
+      - if: runner.os != 'Linux'
+        run: node tests/native-keyring.mjs

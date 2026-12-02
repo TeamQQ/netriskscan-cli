@@ -23,6 +23,7 @@ export function exitCodeForApiErrorCode(code: string): ExitCodeValue {
     // adding an eighth exit code that every script would have to learn.
     case "rate_limit_exceeded":
     case "quota_exceeded":
+    case "monthly_quota_exceeded":
     case "anonymous_daily_limit_reached":
       return ExitCode.RateLimitOrQuota;
     default:

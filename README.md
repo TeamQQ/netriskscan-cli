@@ -27,19 +27,15 @@ Use the CLI for investigations and operational tasks. Use the TypeScript client 
 
 ## Quick start
 
-Run a real IP lookup without installing the package globally.
+**Developer API requires a valid API Key.**
 
 ```bash
-npx netriskscan-cli check 1.1.1.1
+npx netriskscan-cli check 8.8.8.8
 ```
 
-The command uses the anonymous evaluation allowance when no API key is configured. For sustained usage, account-level quota, and production integrations, configure a Developer API key.
-
-### See it in action
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/TeamQQ/netriskscan-cli/main/demo/netriskscan-demo.gif" alt="Live terminal demonstration of netriskscan-cli checking an IP and displaying its NetRiskScan Index, network details, location, and risk signals" width="700" />
-</p>
+With no configured key in an interactive terminal, the CLI opens the Developer Console.
+Select **Continue with Google**, create an API key, then [save it](#getting-an-api-key)
+and rerun the query. With a configured key the lookup runs immediately.
 
 ## Product overview
 
@@ -65,14 +61,14 @@ NetRiskScan provides diagnostic network intelligence, not a complete fraud engin
 
 The Developer API provides a normalized assessment and supporting network context:
 
-| Data | What it provides |
-| --- | --- |
-| **NetRiskScan Index & band** | A normalized IP cleanliness assessment. Higher is cleaner. |
-| **Independent signals** | Proxy, VPN, Tor, datacenter, scanner, and abuse flags. Each signal preserves `true`, `false`, or `null` (unknown). |
-| **Network attribution** | Network type, profile, service, ASN, organization, operator domain, and containing CIDR range when resolved. |
-| **IP geolocation** | Network-level country, region, city, continent, postal code, approximate coordinates, and time zone when available. |
-| **Verified identity** | Known search-crawler identity, such as Googlebot, Bingbot, or Applebot, when verified by the API. |
-| **Risk reasons** | Server-generated reason codes with category and severity. Reasons can describe positive infrastructure evidence as well as risk signals. |
+| Data                         | What it provides                                                                                                                         |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| **NetRiskScan Index & band** | A normalized IP cleanliness assessment. Higher is cleaner.                                                                               |
+| **Independent signals**      | Proxy, VPN, Tor, datacenter, scanner, and abuse flags. Each signal preserves `true`, `false`, or `null` (unknown).                       |
+| **Network attribution**      | Network type, profile, service, ASN, organization, operator domain, and containing CIDR range when resolved.                             |
+| **IP geolocation**           | Network-level country, region, city, continent, postal code, approximate coordinates, and time zone when available.                      |
+| **Verified identity**        | Known search-crawler identity, such as Googlebot, Bingbot, or Applebot, when verified by the API.                                        |
+| **Risk reasons**             | Server-generated reason codes with category and severity. Reasons can describe positive infrastructure evidence as well as risk signals. |
 
 Fields are returned only when the API can resolve them. Unknown or unavailable values are not silently converted into negative signals.
 
@@ -97,58 +93,43 @@ The installed executable is `netriskscan`; the npm package name is `netriskscan-
 
 ## Access model
 
-Choose the access mode that matches the workload:
+The CLI resolves credentials in this order: `--api-key`, `NETRISKSCAN_API_KEY`,
+then the OS credential store. CLI lookups send `Authorization: Bearer <API_KEY>`.
+A rejected key returns an authentication error. The Free plan and paid plans use
+account-level quota.
 
-| Access mode | Best for | How it works |
-| --- | --- | --- |
-| **Anonymous evaluation** | First lookups and quick CLI tests | `check` and `batch` can run without an API key. Requests are metered by the caller's public IP and subject to a daily allowance. |
-| **Developer API key** | Application integration and account-level usage | Key-authenticated requests use the Developer Account's plan quota. The `usage` command requires a key. |
-| **Paid plan** | Sustained production traffic and higher-volume workloads | Select a plan based on required quota, request rate, and concurrency. Current limits and pricing are shown in the Developer Dashboard. |
+### Migrating from 1.x
 
-A Developer account includes a Free Plan for evaluation. For production workloads, use a plan that matches your expected traffic and operational requirements. Plan allowances, rate limits, and concurrency can change; the Developer Dashboard is the source of truth.
-
-[Explore Developer API access and plans](https://www.netriskscan.com/pricing.html).
-
-## Anonymous trial
-
-The `check` and `batch` commands can be used without credentials. When no API key is configured, the CLI sends **no** `Authorization` header and the Developer API serves the request through an anonymous daily trial, metered by the caller's public IP.
-
-The current default allowance is **30 requests per public IP per UTC day**. The allowance reported by the API response is authoritative; the CLI does not maintain a local counter or estimate remaining requests.
-
-Use an API key when you need account-level quota, sustained usage, or billing-period usage reporting. Anonymous trial exhaustion returns `429 anonymous_daily_limit_reached`; this deterministic response is not automatically retried.
-
-| Command | API key |
-| --- | --- |
-| `netriskscan check` | Optional — anonymous trial is used when omitted |
-| `netriskscan batch` | Optional — anonymous trial is used when omitted |
-| `netriskscan usage` | Required — retrieves Developer Account plan and billing-period usage |
-
-A configured but invalid or disabled key is never silently downgraded to anonymous access.
+Version 2 requires a key for all CLI lookups. For CI/CD, set `NETRISKSCAN_API_KEY`
+before upgrading. For local use, save a key in the OS credential store. Keyed scripts
+keep the same query commands, success payloads, and numeric exit codes. Read
+`error.code` to distinguish failures that share an exit code. Direct JavaScript
+`NetRiskScanClient` callers retain their existing authentication behavior.
 
 ## Getting an API key
 
-Use a Developer API key for application integration, account-level quota, and usage reporting:
-
-1. Create a [NetRiskScan Developer account](https://www.netriskscan.com/developer/register) and open the Developer Dashboard.
-2. Go to **API Keys** and create a key with the scopes required by your integration:
-   - `ip-risk:read` — IP risk and network intelligence lookups.
-   - `usage:read` — account usage reporting.
-3. Copy the full key when it is created. It is shown in full only once.
-
-Set the key as an environment variable instead of putting it directly in a command, source file, or shell history:
+Sign in with Google in the [Developer Console](https://www.netriskscan.com/developer/keys).
+Create a key with `ip-risk:read` for `check` and `batch` and `usage:read` for quota
+and plan reads. Load the key from your secret manager into `NETRISKSCAN_API_KEY`.
 
 ```bash
-export NETRISKSCAN_API_KEY="nrs_live_xxx"
+npx netriskscan-cli auth save
+npx netriskscan-cli check 8.8.8.8
 ```
 
-Then run authenticated lookups and inspect account usage:
+You can also pipe a key from a secret manager into `npx netriskscan-cli auth save --stdin`.
+The CLI saves it in Windows Credential Manager, macOS Keychain, or Linux Secret Service.
+If the store is unavailable, supply `NETRISKSCAN_API_KEY` from your secret manager for
+each invocation. `auth save` sets the variable within its own process.
 
-```bash
-netriskscan check 1.1.1.1 --verbose
-netriskscan usage
-```
+| Command                           | What it does                                                                                |
+| --------------------------------- | ------------------------------------------------------------------------------------------- |
+| `npx netriskscan-cli auth show`   | Displays the saved key and available plan details in an interactive terminal.               |
+| `npx netriskscan-cli auth status` | Verifies the selected key and shows its masked value, source, plan, and OS store status.    |
+| `npx netriskscan-cli auth logout` | Removes the local credential. Server-side revocation is available in the Developer Console. |
 
-Current plan quotas, billing-period allowances, request-rate limits, concurrency limits, and pricing are maintained in the Developer Dashboard rather than hard-coded in this README.
+View account email and key name in the Developer Console. Automatic key delivery
+and resuming the original command require a backend CLI authorization flow.
 
 ## CLI and TypeScript integration
 
@@ -187,11 +168,11 @@ The SDK preserves the API's response semantics, including nullable signals and o
 - [Intelligence returned](#intelligence-returned)
 - [Installation](#installation)
 - [Access model](#access-model)
-- [Anonymous trial](#anonymous-trial)
 - [Getting an API key](#getting-an-api-key)
 - [CLI and TypeScript integration](#cli-and-typescript-integration)
 - [IP risk check](#ip-risk-check)
 - [Usage & quota](#usage--quota)
+- [Upgrade & billing](#upgrade--billing)
 - [Batch processing](#batch-processing)
 - [JSON output](#json-output)
 - [JSONL output](#jsonl-output)
@@ -214,8 +195,7 @@ The SDK preserves the API's response semantics, including nullable signals and o
 netriskscan check <ip> [options]
 ```
 
-Calls `GET /v1/ip-risk/{ip}` - no query string parameters are ever sent. An API key is
-optional; without one the request uses the [anonymous trial](#anonymous-trial).
+Calls GET /v1/ip-risk/{ip} with a Developer API key that has the ip-risk:read scope.
 
 Supports **IP Intelligence Schema 1.6.0**: `network.domain` / `network.range` and the
 extended `location` fields (continent, postal code, approximate coordinates). The
@@ -431,55 +411,49 @@ you opt into CI policy checks with `--fail-below` (see [CI/CD](#cicd)).
 
 ### Options
 
-| Option                 | Description                                                                                     |
-| ---------------------- | ----------------------------------------------------------------------------------------------- |
-| `--api-key <key>`      | API key for this call, optional (overrides `NETRISKSCAN_API_KEY`; anonymous trial when omitted) |
-| `--base-url <url>`     | Override the API base URL (advanced)                                                            |
-| `--json`               | Machine-readable JSON output (see [JSON output](#json-output))                                  |
-| `--verbose`            | Also print rate limit, quota, and request id                                                    |
-| `--debug`              | Print a stack trace / extra detail on failure                                                   |
-| `--timeout <ms>`       | Request timeout in milliseconds (default `10000`)                                               |
-| `--max-retries <n>`    | Max automatic retries for `429`/`503` (default `3`)                                             |
-| `--fail-below <index>` | CI gate: exit non-zero if `risk.index` is below this threshold                                  |
-| `--fail-on <flag>`     | CI gate: exit non-zero if the given flag is `true` (repeatable)                                 |
+| Option                 | Description                                                              |
+| ---------------------- | ------------------------------------------------------------------------ |
+| `--api-key <key>`      | API key for this call, overrides the environment and OS credential store |
+| `--base-url <url>`     | Override the API base URL (advanced)                                     |
+| `--json`               | Machine-readable JSON output (see [JSON output](#json-output))           |
+| `--verbose`            | Also print rate limit, quota, and request id                             |
+| `--debug`              | Print a stack trace / extra detail on failure                            |
+| `--timeout <ms>`       | Request timeout in milliseconds (default `10000`)                        |
+| `--max-retries <n>`    | Max automatic retries for `429`/`503` (default `3`)                      |
+| `--fail-below <index>` | CI gate: exit non-zero if `risk.index` is below this threshold           |
+| `--fail-on <flag>`     | CI gate: exit non-zero if the given flag is `true` (repeatable)          |
 
 ## Usage & quota
 
 ```bash
-netriskscan usage
+npx netriskscan-cli usage
+npx netriskscan-cli quota
 ```
 
-Calls `GET /v1/usage`. **This command requires an API key** (with the `usage:read`
-scope): it reports Developer Account plan, billing period and quota, which has no
-anonymous equivalent. Without a key it fails immediately, without sending a request:
+Both commands call `GET /v1/usage` with a key that has `usage:read`. They show the
+current plan, monthly limit, used and remaining units, percentage used, period
+start and reset time, and requests per minute. View subscription status and batch
+entitlement in the [Developer Console](https://www.netriskscan.com/developer/billing).
 
-```text
-Error: An API key is required for the usage command.
+Human lookup output warns at 80% and 95% using the lookup's quota headers. The CLI
+suppresses repeats by key, reported limit, and threshold. It rearms warnings when it
+observes usage below the threshold or learns a new quota period from `usage`.
+At exhaustion the CLI displays quota details, reset time when available, and an
+upgrade link. `check --json` includes these details in the error object.
 
-Set NETRISKSCAN_API_KEY or use --api-key.
-```
+## Upgrade & billing
 
 ```bash
-$ netriskscan usage
-
-NetRiskScan Usage
-
-Plan                 growth
-
-Usage
-Used                 12,450
-Remaining            37,550
-Limit                50,000
-
-Rate limit
-Requests / minute    120
-
-Billing period
-2026-08-01 → 2026-09-01
+npx netriskscan-cli upgrade
+npx netriskscan-cli billing
 ```
 
-Supports `--json`, `--verbose`, `--api-key`, `--timeout`, and `--max-retries` just like
-`check`.
+`upgrade` opens the official plans page. `billing` opens the Developer Console for
+subscriptions, invoices, and payment management. Sign in with the developer account
+that owns the CLI key. After checkout, run `npx netriskscan-cli quota` with the same
+key to read the effective plan and limits. Confirming payment from the CLI requires a
+backend billing transaction API. CI, pipelines, and `--json` mode return a browser
+action URL with a nonzero exit status.
 
 ## Batch processing
 
@@ -491,13 +465,9 @@ Use `netriskscan batch` as a batch IP lookup CLI or bulk IP reputation checker: 
 it at a file of one IP per line and get a risk result for every address, with
 concurrency control and JSONL output for pipelines.
 
-**Important:** NetRiskScan does not currently expose a server-side batch endpoint. This
-command is a **client-side batch**: it sends individual `GET /v1/ip-risk/{ip}` requests
-with a controlled concurrency limit. An API key is optional here too - without one, every
-request draws on the [anonymous trial](#anonymous-trial), and the summary reports what the
-server says is left. It never calls `/v1/ip-risk/batch` or
-`/v1/ip-risk/query` - those endpoints are not open and currently return
-`404 feature_not_available`.
+The CLI sends one authenticated `GET /v1/ip-risk/{ip}` request per valid address
+and retains input order. The separate server-side batch endpoint is documented in
+the [Developer API reference](https://www.netriskscan.com/developer/docs).
 
 Input is one IP per line; blank lines and lines starting with `#` are ignored:
 
@@ -526,36 +496,20 @@ Concurrency defaults to a conservative `5` and is capped at `20` regardless of w
 pass - it is never unbounded. Make sure the concurrency you choose complies with the
 limits shown in your NetRiskScan Developer Dashboard for your plan.
 
-A failure on one IP never drops the others - every input line gets a result.
-
-Run anonymously and the human summary ends with the trial position:
-
-```text
-4 succeeded, 0 failed
-
-Anonymous trial
-Available         19
-Daily Limit       30
-```
-
-`Available` is the **lowest** `usage.remaining` seen in the batch, because concurrent
-responses do not arrive in the order the server charged them. If any request came back
-`anonymous_daily_limit_reached`, it reports `0`. The CLI never rejects an input file for
-being longer than the daily allowance: it cannot know how much of today's allowance you
-have already spent - only the server can. `--jsonl` output is unaffected; each line's
-`result.usage` object already carries this, and no plain text is ever mixed into the
-stream.
+After a definitive credential or monthly quota refusal, the CLI stops starting
+lookups. In-flight lookups can finish. Every IP retains its result row. Unstarted
+lookups report `attempted: false` and can be selected for a later run.
 
 ### Options
 
-| Option              | Description                                                                                    |
-| ------------------- | ---------------------------------------------------------------------------------------------- |
-| `--api-key <key>`   | API key for this run, optional (overrides `NETRISKSCAN_API_KEY`; anonymous trial when omitted) |
-| `--base-url <url>`  | Override the API base URL (advanced)                                                           |
-| `--concurrency <n>` | Concurrent requests (default `5`, max `20`)                                                    |
-| `--jsonl`           | Newline-delimited JSON output (see [JSONL output](#jsonl-output))                              |
-| `--timeout <ms>`    | Per-request timeout in milliseconds (default `10000`)                                          |
-| `--max-retries <n>` | Max automatic retries per request for `429`/`503` (default `3`)                                |
+| Option              | Description                                                             |
+| ------------------- | ----------------------------------------------------------------------- |
+| `--api-key <key>`   | API key for this run, overrides the environment and OS credential store |
+| `--base-url <url>`  | Override the API base URL (advanced)                                    |
+| `--concurrency <n>` | Concurrent requests (default `5`, max `20`)                             |
+| `--jsonl`           | Newline-delimited JSON output (see [JSONL output](#jsonl-output))       |
+| `--timeout <ms>`    | Per-request timeout in milliseconds (default `10000`)                   |
+| `--max-retries <n>` | Max automatic retries per request for `429`/`503` (default `3`)         |
 
 ## JSON output
 
@@ -649,7 +603,7 @@ One JSON object per line, one line per input IP:
 
 Designed for `netriskscan batch ips.txt --jsonl > results.jsonl` and downstream
 line-oriented processing (`jq`, `grep`, log pipelines, etc.). A failed IP never causes
-the whole batch to fail or drops output for the rest.
+the output for the other IPs to be dropped. A command-level failure emits one line with an `error` object.
 
 The envelope (`ip`, `ok`, `result` / `error`) belongs to the CLI; everything under
 `result` is the API response verbatim, so `location`, `risk.reasons` and the Schema 1.6.0
@@ -658,6 +612,17 @@ untouched. The default batch table deliberately stays narrow - it grows no count
 domain, range or reason columns - so use `--jsonl` when you need the full record.
 
 ## CI/CD
+
+Configure `NETRISKSCAN_API_KEY` as a masked secret in your CI provider. For GitHub Actions:
+
+```yaml
+- run: npx --yes netriskscan-cli check 8.8.8.8 --json --fail-below 60
+  env:
+    NETRISKSCAN_API_KEY: ${{ secrets.NETRISKSCAN_API_KEY }}
+```
+
+JSON, JSONL, CI, and non-TTY invocations skip browser setup. A missing key fails
+with exit code `3` and the machine-readable code `api_key_required`.
 
 `--fail-below` and `--fail-on` turn `check` into an IP reputation CI check: use it
 with policy flags as a build/deploy gate:
@@ -678,10 +643,10 @@ Rules:
 
 ## Environment variables
 
-| Variable               | Description                                                                                              |
-| ---------------------- | -------------------------------------------------------------------------------------------------------- |
-| `NETRISKSCAN_API_KEY`  | Default API key, used when `--api-key` is not passed. Optional for `check`/`batch`; required for `usage` |
-| `NETRISKSCAN_BASE_URL` | Advanced: override the API base URL, used when `--base-url` is not passed                                |
+| Variable               | Description                                                                                               |
+| ---------------------- | --------------------------------------------------------------------------------------------------------- |
+| `NETRISKSCAN_API_KEY`  | Developer API key from your secret manager. Takes precedence over the OS credential store.                |
+| `NETRISKSCAN_BASE_URL` | Advanced: set an alternate API base URL. Only explicitly supplied keys are used with alternate endpoints. |
 
 ## Exit codes
 
@@ -692,7 +657,7 @@ Rules:
 | `2`  | Invalid CLI argument                                                |
 | `3`  | Authentication / authorization failure                              |
 | `4`  | API request failure                                                 |
-| `5`  | Rate limit / quota exceeded, including the anonymous daily trial    |
+| `5`  | Rate limit or monthly quota exceeded                                |
 | `6`  | CI policy failed (`--fail-below` / `--fail-on`)                     |
 | `7`  | Assessment unavailable (`--fail-below` used against a `null` index) |
 
@@ -700,81 +665,50 @@ These codes are stable and part of the CLI's public contract.
 
 ## API errors
 
-The API returns a consistent error shape:
+With `--json` the CLI emits an error object on stdout:
 
 ```json
 {
   "error": {
     "code": "quota_exceeded",
-    "message": "Billing period quota exhausted.",
-    "requestId": "req_8f3ab21c9d"
+    "message": "API quota exceeded.",
+    "status": 429,
+    "requestId": "req_8f3ab21c9d",
+    "quota": { "used": 5000, "limit": 5000, "remaining": 0 },
+    "resetAt": "2027-01-01T00:00:00Z",
+    "upgradeUrl": "https://www.netriskscan.com/pricing.html"
   }
 }
 ```
 
-The CLI prints this as:
-
-```text
-NetRiskScan API error
-
-Code       quota_exceeded
-Status     429
-Message    Billing period quota exhausted.
-Request ID req_8f3ab21c9d
-```
-
 Known error codes:
 
-| HTTP status | `error.code`                    | Meaning                                                                                               |
-| ----------- | ------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| 400         | `invalid_ip`                    | The address is not a valid IPv4/IPv6 address                                                          |
-| 400         | `invalid_request`               | Unsupported query parameter, or request too large                                                     |
-| 400         | `unsupported_parameter`         | e.g. `forceRefresh` / `force_refresh` / `refresh` - not supported                                     |
-| 401         | `invalid_api_key`               | Missing/malformed `Authorization` header, or key doesn't exist                                        |
-| 403         | `api_key_disabled`              | Key revoked/expired, or account/plan unavailable                                                      |
-| 403         | `scope_not_allowed`             | Key lacks the scope required for this endpoint                                                        |
-| 404         | `not_found`                     | Unknown path                                                                                          |
-| 404         | `feature_not_available`         | Endpoint not yet available (e.g. batch, see above)                                                    |
-| 429         | `rate_limit_exceeded`           | Per-minute request limit exceeded                                                                     |
-| 429         | `quota_exceeded`                | Billing-period quota exhausted                                                                        |
-| 429         | `anonymous_daily_limit_reached` | Anonymous daily trial exhausted. Never retried automatically - it cannot succeed before the UTC reset |
-| 503         | `temporarily_unavailable`       | Transient upstream/service issue - retry later                                                        |
-
-Transient `429 rate_limit_exceeded` and `503` responses may be retried automatically,
-honoring `Retry-After` when present and falling back to exponential backoff with jitter
-otherwise. `anonymous_daily_limit_reached` is **never** retried, even though it is also a
-`429`: the daily allowance cannot come back before the UTC reset, so retrying would only
-repeat the same failure three more times. `400` / `401` / `403` / `404` are never retried
-either.
-
-Pass `--debug` to any command to include a stack trace on failure. Without it, errors
-are shown as a clean summary - never a raw stack dump.
+| HTTP status                                                                 | `error.code`              | Meaning                                                                       |
+| --------------------------------------------------------------------------- | ------------------------- | ----------------------------------------------------------------------------- |
+| 400                                                                         | `invalid_ip`              | The address is not a valid IPv4/IPv6 address                                  |
+| 400                                                                         | `invalid_request`         | Unsupported query parameter, or request too large                             |
+| 400                                                                         | `unsupported_parameter`   | e.g. `forceRefresh` / `force_refresh` / `refresh` - not supported             |
+| 401                                                                         | `invalid_api_key`         | Missing/malformed `Authorization` header, or key doesn't exist                |
+| 403                                                                         | `api_key_disabled`        | Key revoked/expired, or account/plan unavailable                              |
+| 403                                                                         | `scope_not_allowed`       | Key lacks the scope required for this endpoint                                |
+| 404                                                                         | `not_found`               | Unknown path                                                                  |
+| 404                                                                         | `feature_not_available`   | Endpoint is unavailable                                                       |
+| 429                                                                         | `rate_limit_exceeded`     | Per-minute request limit exceeded                                             |
+| 429                                                                         | `quota_exceeded`          | Monthly quota exhausted                                                       |
+| 503                                                                         | `temporarily_unavailable` | Transient rate-limit and service errors may be retried using `Retry-After` or |
+| exponential backoff. Monthly exhaustion (`quota_exceeded` in OpenAPI, also  |
+| recognized as `monthly_quota_exceeded`) and authentication errors are never |
+| retried. Use `error.code` to distinguish failures that share an exit code.  |
+| Pass `--debug` to `check` or `usage` for technical details in human output. |
 
 ## Rate limits & quota
 
-The anonymous daily trial and a plan's billing-period quota are different things, reported
-through different channels. Do not read one as the other.
-
-### Anonymous daily trial
-
-Reported in the response body, on every request:
-
-| Field              | Meaning                                                          |
-| ------------------ | ---------------------------------------------------------------- |
-| `usage.mode`       | `anonymous` when the request was served by the trial             |
-| `usage.remaining`  | Requests still available today - authoritative, never recomputed |
-| `usage.dailyLimit` | The trial's daily allowance                                      |
-| `usage.resetAt`    | When the allowance resets (UTC day boundary)                     |
-
-### API key quota
-
-Every successful `/v1/*` response carries live rate limit and quota headers, so you
-don't need a separate call to `/v1/usage` to know where you stand:
+Authenticated IP lookups carry rate-limit and quota headers:
 
 | Header                                                              | Meaning                                             |
 | ------------------------------------------------------------------- | --------------------------------------------------- |
 | `X-RateLimit-Limit` / `X-RateLimit-Remaining` / `X-RateLimit-Reset` | Per-minute limit                                    |
-| `X-Quota-Limit` / `X-Quota-Used` / `X-Quota-Remaining`              | Billing-period quota                                |
+| `X-Quota-Limit` / `X-Quota-Used` / `X-Quota-Remaining`              | Monthly quota                                       |
 | `X-Request-Id`                                                      | Request trace id (echoes yours, or a generated one) |
 | `Retry-After`                                                       | Present on `429` responses                          |
 
@@ -795,8 +729,7 @@ Request ID    req_xxxxxxxx
 The package also exports `NetRiskScanClient` and its response and error types for direct
 Node.js/TypeScript integration. The CLI and SDK use the same API client and response contract:
 
-The client needs no configuration at all. Without an API key it sends no `Authorization`
-header and uses the anonymous trial:
+The programmatic client still uses the Developer API's anonymous trial when you call checkIp() without a key. CLI commands require a key:
 
 ```ts
 import { NetRiskScanClient } from "netriskscan-cli";
@@ -879,7 +812,7 @@ See [examples/](examples/) for runnable scripts.
 
 ## Security
 
-- The CLI never prints, logs, or includes a full API key in error output or telemetry.
+- View the full saved key with auth show in an interactive terminal. Error output and browser URLs omit credentials.
 - There is no telemetry: **the CLI does not collect usage analytics or telemetry** of any
   kind, in any version.
 - If `--debug` needs to show an authorization value, it is redacted
@@ -901,20 +834,14 @@ This is a completely separate system from the netriskscan.com website's internal
 `/api/public/*` endpoints - different auth, different response shapes, no compatibility
 guarantees between the two. `netriskscan-cli` only ever calls `/v1/*`.
 
-Currently available endpoints:
+Endpoints called by the CLI:
 
-- `GET /v1/ip-risk/{ip}`
-  - anonymous access supported
-  - API key optional
-  - API key requests use account quota and require `ip-risk:read`
-- `GET /v1/usage` - requires an API key with `usage:read`
+- `GET /v1/ip-risk/{ip}` with `ip-risk:read`
+- `GET /v1/usage` with `usage:read`
 
-There is currently **no** server-side batch, history, or key-management endpoint
-(`POST /v1/ip-risk/batch`, `POST /v1/ip-risk/query`, `GET /v1/history`,
-`GET|POST /v1/key`, etc. are not implemented). API key creation/rotation/revocation is
-only available through the Developer Dashboard.
-
-`/v1/*` never accepts query string parameters - all inputs are path parameters.
+The [OpenAPI contract](https://www.netriskscan.com/assets/paid-api-v1.yaml) also
+documents the server-side batch endpoint. Key creation, rotation, and revocation
+are available in the Developer Console.
 
 See the official [Methodology](https://www.netriskscan.com/methodology.html) page for
 how the NetRiskScan Index itself is computed (this project does not - and will not -
@@ -924,8 +851,7 @@ reimplement that logic client-side).
 
 ### How do I look up an IP address from the command line?
 
-Run `netriskscan check <ip>` - no account or API key required for the anonymous daily
-trial. See [Quick start](#quick-start).
+Run `npx netriskscan-cli check <ip>` with a Developer API key. See [Quick start](#quick-start).
 
 ### How do I check IP reputation from a terminal?
 
@@ -962,8 +888,7 @@ Yes - `netriskscan check <ip> --json` prints the raw API response, and
 
 ### Does NetRiskScan CLI work without an API key?
 
-Yes. `check` and `batch` run on an anonymous daily trial with no signup and no API
-key. `usage` always requires a key. See [Anonymous trial](#anonymous-trial).
+The CLI requires a valid Developer API key. [Create and save one](#getting-an-api-key).
 
 ## Official resources
 

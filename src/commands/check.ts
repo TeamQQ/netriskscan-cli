@@ -1,18 +1,20 @@
 import type { Command } from "commander";
 import ora from "ora";
-import { NetRiskScanClient } from "../client/NetRiskScanClient.js";
-import {
-  ANONYMOUS_DAILY_LIMIT_CODE,
-  NetRiskScanApiError,
-  NetRiskScanNetworkError,
-} from "../client/errors.js";
 import type { IpRiskResponse, RiskFlagName } from "../client/types.js";
-import { resolveOptionalApiKey, resolveBaseUrl } from "../utils/env.js";
 import { isValidIp } from "../utils/ip.js";
-import { ExitCode, exitCodeForApiErrorCode, type ExitCodeValue } from "../utils/exitCode.js";
+import { ExitCode, type ExitCodeValue } from "../utils/exitCode.js";
 import { renderCheckResult, renderVerboseMeta } from "../output/human.js";
 import { printJson } from "../output/json.js";
-import { printAnonymousLimitError, printApiError, printNetworkError } from "../output/errors.js";
+import { CliError, reportFailure } from "../output/errors.js";
+import { warnAboutQuota } from "../utils/quotaWarnings.js";
+import {
+  isOfficialApi,
+  offerQuotaUpgrade,
+  quotaFailure,
+  requireSession,
+  runCommand,
+  type CommandOptions,
+} from "./session.js";
 
 const KNOWN_FLAGS: readonly RiskFlagName[] = [
   "proxy",
@@ -23,14 +25,8 @@ const KNOWN_FLAGS: readonly RiskFlagName[] = [
   "abuse",
 ];
 
-interface CheckOptions {
-  apiKey?: string;
-  baseUrl?: string;
-  json?: boolean;
+interface CheckOptions extends CommandOptions {
   verbose?: boolean;
-  debug?: boolean;
-  timeout: string;
-  maxRetries: string;
   failBelow?: string;
   failOn: string[];
 }
@@ -43,10 +39,7 @@ export function registerCheckCommand(program: Command): void {
   program
     .command("check <ip>")
     .description("Check IP risk and network intelligence")
-    .option(
-      "--api-key <key>",
-      "NetRiskScan API key (optional; uses the anonymous trial when omitted)",
-    )
+    .option("--api-key <key>", "Developer API key (overrides the environment and OS store)")
     .option("--base-url <url>", "Override the API base URL (advanced)")
     .option("--json", "Output machine-readable JSON")
     .option("--verbose", "Show rate limit, quota and request id")
@@ -70,12 +63,11 @@ Examples:
   $ netriskscan check 1.2.3.4 --fail-on tor --fail-on proxy
 
 Notes:
-  An API key is optional. Without one, requests use the anonymous daily trial,
-  metered by public IP; the response reports how many are left.
+  Developer API requires a valid API Key.
 `,
     )
     .action(async (ip: string, options: CheckOptions) => {
-      await runCheck(ip, options);
+      await runCommand(options, () => runCheck(ip, options));
     });
 }
 
@@ -84,28 +76,23 @@ async function runCheck(ip: string, options: CheckOptions): Promise<void> {
 
   for (const flag of options.failOn) {
     if (!KNOWN_FLAGS.includes(flag as RiskFlagName)) {
-      process.stderr.write(
-        `Error: unknown --fail-on flag "${flag}". Expected one of: ${KNOWN_FLAGS.join(", ")}\n`,
+      throw new CliError(
+        "invalid_argument",
+        `Unknown --fail-on flag "${flag}". Expected one of: ${KNOWN_FLAGS.join(", ")}`,
+        ExitCode.InvalidArgument,
       );
-      process.exitCode = ExitCode.InvalidArgument;
-      return;
     }
   }
 
   if (!isValidIp(ip)) {
-    process.stderr.write(`Error: "${ip}" is not a valid IPv4 or IPv6 address.\n`);
-    process.exitCode = ExitCode.InvalidArgument;
-    return;
+    throw new CliError(
+      "invalid_ip",
+      `"${ip}" is not a valid IPv4 or IPv6 address.`,
+      ExitCode.InvalidArgument,
+    );
   }
 
-  // Undefined is a supported mode: the client then omits Authorization and the server serves the
-  // request from the anonymous daily trial.
-  const client = new NetRiskScanClient({
-    apiKey: resolveOptionalApiKey(options.apiKey),
-    baseUrl: resolveBaseUrl(options.baseUrl),
-    timeout: Number(options.timeout),
-    maxRetries: Number(options.maxRetries),
-  });
+  const { key, client } = await requireSession(options);
 
   const spinner = useJson
     ? undefined
@@ -126,12 +113,16 @@ async function runCheck(ip: string, options: CheckOptions): Promise<void> {
       if (options.verbose) {
         renderVerboseMeta(meta);
       }
+      if (isOfficialApi(options)) await warnAboutQuota(key, meta.quota);
     }
 
     process.exitCode = evaluateCiPolicy(data, options);
   } catch (err) {
     spinner?.stop();
-    handleCheckError(err, options);
+    const failure = await quotaFailure(err, client);
+    reportFailure(failure, options);
+    process.exitCode = failure.exitCode;
+    await offerQuotaUpgrade(failure.info.code, options);
   }
 }
 
@@ -154,27 +145,4 @@ function evaluateCiPolicy(data: IpRiskResponse, options: CheckOptions): ExitCode
   }
 
   return ExitCode.Success;
-}
-
-function handleCheckError(err: unknown, options: CheckOptions): void {
-  if (err instanceof NetRiskScanApiError) {
-    if (err.code === ANONYMOUS_DAILY_LIMIT_CODE) {
-      printAnonymousLimitError(err);
-    } else {
-      printApiError(err, { debug: options.debug });
-    }
-    process.exitCode = exitCodeForApiErrorCode(err.code);
-    return;
-  }
-  if (err instanceof NetRiskScanNetworkError) {
-    printNetworkError(err, { debug: options.debug });
-    process.exitCode = ExitCode.ApiError;
-    return;
-  }
-  if (options.debug && err instanceof Error) {
-    process.stderr.write(`${err.stack ?? err.message}\n`);
-  } else {
-    process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
-  }
-  process.exitCode = ExitCode.GeneralError;
 }

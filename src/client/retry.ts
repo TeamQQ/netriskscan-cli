@@ -1,4 +1,4 @@
-import { ANONYMOUS_DAILY_LIMIT_CODE } from "./errors.js";
+import { ANONYMOUS_DAILY_LIMIT_CODE, isMonthlyQuotaError } from "./errors.js";
 
 /** Only 429 and 503 are automatically retried; 400/401/403/404 never are. */
 export function isRetryableStatus(status: number): boolean {
@@ -13,7 +13,7 @@ export function isRetryableStatus(status: number): boolean {
  * UTC reset, so retrying it only burns three more round-trips before failing identically.
  */
 export function isRetryableFailure(status: number, code?: string): boolean {
-  if (code === ANONYMOUS_DAILY_LIMIT_CODE) return false;
+  if (code === ANONYMOUS_DAILY_LIMIT_CODE || isMonthlyQuotaError(code)) return false;
   return isRetryableStatus(status);
 }
 

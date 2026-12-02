@@ -12,9 +12,9 @@ export function generateRequestId(): string {
 }
 
 function parseIntHeader(value: string | null): number | undefined {
-  if (value === null) return undefined;
+  if (value === null || !/^\d+$/.test(value)) return undefined;
   const n = Number(value);
-  return Number.isFinite(n) ? n : undefined;
+  return Number.isSafeInteger(n) ? n : undefined;
 }
 
 export function parseRateLimit(headers: Headers): RateLimitInfo {
@@ -35,7 +35,7 @@ export function parseQuota(headers: Headers): QuotaInfo {
 
 /** Never log or print a full API key. Keeps a short prefix/suffix for support purposes. */
 export function redactApiKey(key: string): string {
-  if (key.length <= 9) return "*".repeat(key.length);
+  if (key.length <= 13) return "*".repeat(key.length);
   return `${key.slice(0, 9)}${"*".repeat(4)}${key.slice(-4)}`;
 }
 
