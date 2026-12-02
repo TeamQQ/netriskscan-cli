@@ -1,3 +1,10 @@
+# [2.1.0](https://github.com/TeamQQ/netriskscan-cli/compare/v2.0.0...v2.1.0) (2026-12-02)
+
+
+### Features
+
+* **cli:** complete Google sign-in and resume authenticated queries ([f32bbbb](https://github.com/TeamQQ/netriskscan-cli/commit/f32bbbbb1e23a5e7db664115b1e3ab2eb133c0ac))
+
 ## Google authorization
 
 - Start the official Google authorization flow when a terminal query needs a key.
