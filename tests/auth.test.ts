@@ -10,6 +10,7 @@ import { mockResponse } from "./helpers.js";
 vi.mock("../src/utils/credentials.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/credentials.js")>()),
   credentials: { read: vi.fn(), save: vi.fn(), remove: vi.fn() },
+  authorizationStorage: { remove: vi.fn() },
 }));
 
 vi.mock("../src/utils/browser.js", async (importOriginal) => ({
@@ -94,7 +95,9 @@ describe("credential commands", () => {
       storage: "saved",
       source: "os_credential_store",
       plan: "free",
+      quota: { limit: 5000, used: 4750, remaining: 250 },
     });
+    expect((await run("auth", "key")).output).toContain("sensitive credential");
     expect(status.output).not.toContain(testKey);
     const machine = await run("auth", "show", "--json");
     expect(JSON.parse(machine.output)).toMatchObject({

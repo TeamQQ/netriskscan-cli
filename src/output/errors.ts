@@ -33,6 +33,7 @@ interface ErrorInfo {
   resetAt?: string;
   upgradeUrl?: string;
   url?: string;
+  action?: string;
 }
 
 export interface CommandFailure {
@@ -57,7 +58,11 @@ export function commandFailure(cause: unknown): CommandFailure {
             ? cause.quota
             : undefined,
         resetAt: cause.quotaResetAt,
-        upgradeUrl: isMonthlyQuotaError(cause.code) ? WEB_PAGES.plans : undefined,
+        upgradeUrl:
+          isMonthlyQuotaError(cause.code) || cause.code === "subscription_required"
+            ? WEB_PAGES.plans
+            : undefined,
+        action: authenticationAction(cause.code),
       },
     };
   }
@@ -85,6 +90,22 @@ export function commandFailure(cause: unknown): CommandFailure {
   };
 }
 
+function authenticationAction(code: string): string | undefined {
+  switch (code) {
+    case "api_key_required":
+    case "invalid_api_key":
+    case "api_key_invalid":
+    case "api_key_expired":
+      return "Verify the configured key or run npx netriskscan-cli auth login.";
+    case "api_key_disabled":
+      return "Check the key, account, and subscription status in the Developer Console.";
+    case "subscription_required":
+      return "Run npx netriskscan-cli upgrade to view available plans.";
+    default:
+      return undefined;
+  }
+}
+
 export function reportFailure(
   failure: CommandFailure,
   options: { json?: boolean; jsonl?: boolean; debug?: boolean } = {},
@@ -108,6 +129,8 @@ export function reportFailure(
     process.stderr.write(lines.join("\n"));
   } else if (cause instanceof NetRiskScanApiError) {
     printApiError(cause, options);
+    if (info.action) process.stderr.write(`${info.action}\n`);
+    if (info.upgradeUrl) process.stderr.write(`${info.upgradeUrl}\n`);
   } else if (cause instanceof NetRiskScanNetworkError) {
     printNetworkError(cause, options);
   } else {

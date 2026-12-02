@@ -92,19 +92,25 @@ async function runCheck(ip: string, options: CheckOptions): Promise<void> {
     );
   }
 
-  const { key, client } = await requireSession(options);
+  const session = await requireSession(options);
 
   const spinner = useJson
     ? undefined
     : ora({
-        text: `Checking ${ip}...`,
+        text: `Fetching IP risk information for ${ip}...`,
         stream: process.stderr,
         isEnabled: process.stderr.isTTY,
-      }).start();
+      });
 
   try {
-    const { data, meta } = await client.checkIp(ip);
-    spinner?.stop();
+    const { data, meta } = await session.request(async (client) => {
+      spinner?.start();
+      try {
+        return await client.checkIp(ip);
+      } finally {
+        spinner?.stop();
+      }
+    });
 
     if (useJson) {
       printJson(data);
@@ -113,13 +119,12 @@ async function runCheck(ip: string, options: CheckOptions): Promise<void> {
       if (options.verbose) {
         renderVerboseMeta(meta);
       }
-      if (isOfficialApi(options)) await warnAboutQuota(key, meta.quota);
+      if (isOfficialApi(options)) await warnAboutQuota(session.key, meta.quota);
     }
 
     process.exitCode = evaluateCiPolicy(data, options);
   } catch (err) {
-    spinner?.stop();
-    const failure = await quotaFailure(err, client);
+    const failure = await quotaFailure(err, session.client);
     reportFailure(failure, options);
     process.exitCode = failure.exitCode;
     await offerQuotaUpgrade(failure.info.code, options);

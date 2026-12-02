@@ -16,8 +16,12 @@ export type ExitCodeValue = (typeof ExitCode)[keyof typeof ExitCode];
 export function exitCodeForApiErrorCode(code: string): ExitCodeValue {
   switch (code as KnownErrorCode) {
     case "invalid_api_key":
+    case "api_key_invalid":
+    case "api_key_required":
+    case "api_key_expired":
     case "api_key_disabled":
     case "scope_not_allowed":
+    case "subscription_required":
       return ExitCode.AuthError;
     // The anonymous daily trial is an allowance like any other, so it reuses code 5 rather than
     // adding an eighth exit code that every script would have to learn.

@@ -25,6 +25,11 @@ function isAbortError(err: unknown): boolean {
 }
 
 function quotaResetAt(headers: Headers, seconds?: number): string | undefined {
+  const quotaReset = headers.get("x-quota-reset");
+  if (quotaReset && /^\d+$/.test(quotaReset)) {
+    const reset = new Date(Number(quotaReset) * 1000);
+    if (Number.isFinite(reset.getTime())) return reset.toISOString();
+  }
   if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return undefined;
   const responseDate = Date.parse(headers.get("date") ?? "");
   const reset = new Date(
@@ -64,18 +69,9 @@ function parseAnonymousLimitInfo(body: ApiErrorBody | undefined): AnonymousLimit
 /**
  * Client for the NetRiskScan Developer API (`/v1/*` only).
  *
- * Works with no configuration at all: without an API key it sends no `Authorization` header and
- * the server serves the request from the anonymous daily trial, metered by public IP.
+ * Pass an API key for the current Developer API.
  *
- * @example Anonymous - no account, no key
- * ```ts
- * const client = new NetRiskScanClient();
- * const { data } = await client.checkIp("1.1.1.1");
- * console.log(data.risk.index);
- * console.log(data.usage?.remaining);
- * ```
- *
- * @example Pass `apiKey` to use Developer Account quota instead of the anonymous trial
+ * @example
  * ```ts
  * const client = new NetRiskScanClient({ apiKey: process.env.NETRISKSCAN_API_KEY });
  * ```
@@ -87,7 +83,7 @@ export class NetRiskScanClient {
   private readonly maxRetries: number;
 
   constructor(options: NetRiskScanClientOptions = {}) {
-    // An absent key is a supported mode, not a misconfiguration: it selects the anonymous trial.
+    // Optional for direct SDK clients that still connect to older servers.
     this.apiKey = options.apiKey || undefined;
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.timeout = options.timeout ?? DEFAULT_TIMEOUT_MS;

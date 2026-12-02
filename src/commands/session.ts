@@ -6,6 +6,7 @@ import { isInteractive, openBrowser, WEB_PAGES } from "../utils/browser.js";
 import { credentials, CredentialStoreUnavailable } from "../utils/credentials.js";
 import { resolveBaseUrl } from "../utils/env.js";
 import { ExitCode } from "../utils/exitCode.js";
+import { authorizeGoogle } from "./googleAuthorization.js";
 
 export interface CommandOptions {
   apiKey?: string;
@@ -76,25 +77,69 @@ export async function requireSession(options: CommandOptions, setup = true) {
       storeUnavailable = true;
     }
   }
+  const mayAuthorize = official && setup && isInteractive(options.json || options.jsonl);
+  const authorizedInitially = !key && mayAuthorize;
+  if (authorizedInitially) key = await authorizeGoogle();
   if (!key) {
-    const url = official ? WEB_PAGES.keys : undefined;
-    const opened =
-      official &&
-      setup &&
-      isInteractive(options.json || options.jsonl) &&
-      (await openBrowser("keys"));
-    const message = opened
-      ? "The Developer Console opened. Continue with Google, create an API key, then use auth save or NETRISKSCAN_API_KEY and rerun your command."
-      : "Developer API requires a valid API key. Set NETRISKSCAN_API_KEY or use --api-key.";
     const storeMessage = storeUnavailable ? " The OS credential store is unavailable." : "";
     throw new CliError(
-      opened ? "auth_setup_required" : "api_key_required",
-      message + storeMessage,
+      "api_key_required",
+      "Developer API requires a valid API key. Set NETRISKSCAN_API_KEY or use --api-key." +
+        storeMessage,
       ExitCode.AuthError,
-      url,
+      official ? WEB_PAGES.keys : undefined,
     );
   }
-  return { key, client: createClient(key, options) };
+  let selectedKey = key;
+  let client = createClient(key, options);
+  let replacement: Promise<NetRiskScanClient> | undefined;
+
+  return {
+    get key() {
+      return selectedKey;
+    },
+    get client() {
+      return client;
+    },
+    async request<T>(operation: (activeClient: NetRiskScanClient) => Promise<T>): Promise<T> {
+      if (replacement) return operation(await replacement);
+      try {
+        return await operation(client);
+      } catch (error) {
+        if (
+          !mayAuthorize ||
+          authorizedInitially ||
+          !(error instanceof NetRiskScanApiError) ||
+          (error.status !== 401 && error.status !== 403) ||
+          (error.code !== "api_key_required" && error.code !== "api_key_expired")
+        )
+          throw error;
+        replacement ??= authorizeGoogle().then((newKey) => {
+          if (supplied) {
+            process.stderr.write(
+              "Update the API key supplied by your shell or command for future invocations.\n",
+            );
+          }
+          selectedKey = newKey;
+          client = createClient(newKey, options);
+          return client;
+        });
+        return operation(await replacement);
+      }
+    },
+  };
+}
+
+export async function loginInteractively(options: CommandOptions): Promise<void> {
+  if (!isOfficialApi(options) || !isInteractive(options.json)) {
+    throw new CliError(
+      "interactive_terminal_required",
+      "Google sign-in requires an interactive terminal and the official NetRiskScan API.",
+      ExitCode.AuthError,
+      WEB_PAGES.keys,
+    );
+  }
+  await authorizeGoogle();
 }
 
 /** Consult usage only after the server has refused a risk request for monthly exhaustion. */

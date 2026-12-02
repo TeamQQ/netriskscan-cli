@@ -32,12 +32,14 @@ Examples:
   $ netriskscan quota
   $ netriskscan batch ips.txt --jsonl
   $ netriskscan auth status
+  $ netriskscan auth key
   $ netriskscan upgrade
 
 Developer API requires a valid API Key. Credentials are resolved from
 --api-key, NETRISKSCAN_API_KEY, then the OS credential store.
-Without a key, an interactive query opens the Developer Console for setup.
-Sign in there, create a key and run "netriskscan auth save".
+Without a key, an interactive query opens the NetRiskScan Google authorization
+page. Enter the confirmation code in your browser to authorize the CLI.
+The CLI saves the API key in the OS credential store and resumes the query.
 
 Environment variables:
   NETRISKSCAN_API_KEY      Supply a Developer API key from a secret manager in CI.

@@ -30,6 +30,7 @@ export interface BatchItemError {
   plan?: string;
   resetAt?: string;
   upgradeUrl?: string;
+  action?: string;
   attempted?: false;
 }
 
@@ -107,7 +108,7 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
     throw new CliError("empty_input", "No IP addresses found in input.", ExitCode.InvalidArgument);
   }
 
-  const { key, client } = await requireSession(options, file !== "-");
+  const session = await requireSession(options, file !== "-");
   const concurrency = parseConcurrency(options.concurrency);
   let strongestQuota: QuotaInfo | undefined;
   let blocked: NetRiskScanApiError | undefined;
@@ -121,18 +122,21 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
       };
     }
     if (blocked) {
+      const { action, upgradeUrl } = commandFailure(blocked).info;
       return {
         ip,
         ok: false,
         error: {
           code: blocked.code,
           message: "Skipped after the server refused a preceding request.",
+          action,
+          upgradeUrl,
           attempted: false,
         },
       };
     }
     try {
-      const { data, meta } = await client.checkIp(ip);
+      const { data, meta } = await session.request((client) => client.checkIp(ip));
       if (
         meta.quota.remaining !== undefined &&
         (strongestQuota?.remaining === undefined || meta.quota.remaining < strongestQuota.remaining)
@@ -141,7 +145,7 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
       }
       return { ip, ok: true, result: data };
     } catch (err) {
-      const { code, message, requestId } = commandFailure(err).info;
+      const { code, message, requestId, action, upgradeUrl } = commandFailure(err).info;
       if (err instanceof NetRiskScanApiError) {
         if (isMonthlyQuotaError(code)) {
           quotaBlock ??= err;
@@ -150,10 +154,10 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
           blocked ??= err;
         }
       }
-      return { ip, ok: false, error: { code, message, requestId } };
+      return { ip, ok: false, error: { code, message, requestId, action, upgradeUrl } };
     }
   });
-  const failure = quotaBlock ? await quotaFailure(quotaBlock, client) : undefined;
+  const failure = quotaBlock ? await quotaFailure(quotaBlock, session.client) : undefined;
 
   if (options.jsonl) {
     for (const item of results) {
@@ -166,7 +170,9 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
   } else {
     renderBatchTable(results);
     if (failure) reportFailure(failure);
-    else if (strongestQuota && isOfficialApi(options)) await warnAboutQuota(key, strongestQuota);
+    else if (blocked) reportFailure(commandFailure(blocked));
+    else if (strongestQuota && isOfficialApi(options))
+      await warnAboutQuota(session.key, strongestQuota);
   }
 
   process.exitCode = computeBatchExitCode(results);

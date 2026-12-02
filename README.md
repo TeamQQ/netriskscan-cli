@@ -33,9 +33,11 @@ Use the CLI for investigations and operational tasks. Use the TypeScript client 
 npx netriskscan-cli check 8.8.8.8
 ```
 
-With no configured key in an interactive terminal, the CLI opens the Developer Console.
-Select **Continue with Google**, create an API key, then [save it](#getting-an-api-key)
-and rerun the query. With a configured key the lookup runs immediately.
+With no configured key in an interactive terminal, the CLI opens NetRiskScan's Google
+authorization page. Click **Continue with Google**, enter the eight-character confirmation
+code shown in the terminal, and approve the installation. NetRiskScan sets up a developer
+account when needed and issues the API key. The CLI saves the key in the OS credential
+store and continues your original query. With a configured key the lookup runs immediately.
 
 ## Product overview
 
@@ -100,17 +102,26 @@ account-level quota.
 
 ### Migrating from 1.x
 
-Version 2 requires a key for all CLI lookups. For CI/CD, set `NETRISKSCAN_API_KEY`
-before upgrading. For local use, save a key in the OS credential store. Keyed scripts
-keep the same query commands, success payloads, and numeric exit codes. Read
-`error.code` to distinguish failures that share an exit code. Direct JavaScript
-`NetRiskScanClient` callers retain their existing authentication behavior.
+Version 2 requires a key for all CLI lookups. Set `NETRISKSCAN_API_KEY` in CI/CD.
+Interactive Google sign-in can save a key locally. Existing authenticated scripts use
+the same query commands, success payloads, and numeric exit codes. Read `error.code`
+to distinguish failures that share an exit code.
 
 ## Getting an API key
 
-Sign in with Google in the [Developer Console](https://www.netriskscan.com/developer/keys).
-Create a key with `ip-risk:read` for `check` and `batch` and `usage:read` for quota
-and plan reads. Load the key from your secret manager into `NETRISKSCAN_API_KEY`.
+To authorize the CLI before running a query, run:
+
+```bash
+npx netriskscan-cli auth login
+```
+
+If the system browser cannot open, the CLI prints the authorization link and
+confirmation code. Open the link in a browser on any device and keep the terminal
+running. The terminal waits up to ten minutes. Press Ctrl+C to cancel.
+
+For a key you already manage in the [Developer Console](https://www.netriskscan.com/developer/keys),
+use `ip-risk:read` for `check` and `batch` and `usage:read` for quota and plan
+reads. Load the key from your secret manager into `NETRISKSCAN_API_KEY`.
 
 ```bash
 npx netriskscan-cli auth save
@@ -124,12 +135,18 @@ each invocation. `auth save` sets the variable within its own process.
 
 | Command                           | What it does                                                                                |
 | --------------------------------- | ------------------------------------------------------------------------------------------- |
-| `npx netriskscan-cli auth show`   | Displays the saved key and available plan details in an interactive terminal.               |
-| `npx netriskscan-cli auth status` | Verifies the selected key and shows its masked value, source, plan, and OS store status.    |
+| `npx netriskscan-cli auth key`    | Reveals the stored key in an interactive terminal. `auth show` is also supported.           |
+| `npx netriskscan-cli auth status` | Verifies the selected key and shows its masked value, storage, plan, and monthly usage.     |
 | `npx netriskscan-cli auth logout` | Removes the local credential. Server-side revocation is available in the Developer Console. |
 
-View account email and key name in the Developer Console. Automatic key delivery
-and resuming the original command require a backend CLI authorization flow.
+The CLI displays the newly saved key once after authorization. Treat it as a sensitive
+credential. View your Google email and key name in the Developer Console.
+
+The [Developer API authorization contract](https://www.netriskscan.com/assets/paid-api-v1.yaml)
+uses browser confirmation, PKCE-protected polling, and RSA-encrypted key delivery.
+The OS credential store holds the key and any pending delivery proof. If you remove
+the local key while the installation's server key is still active, revoke that key
+in the Developer Console before authorizing a replacement.
 
 ## CLI and TypeScript integration
 
@@ -729,24 +746,7 @@ Request ID    req_xxxxxxxx
 The package also exports `NetRiskScanClient` and its response and error types for direct
 Node.js/TypeScript integration. The CLI and SDK use the same API client and response contract:
 
-The programmatic client still uses the Developer API's anonymous trial when you call checkIp() without a key. CLI commands require a key:
-
-```ts
-import { NetRiskScanClient } from "netriskscan-cli";
-
-const client = new NetRiskScanClient();
-
-const { data } = await client.checkIp("1.1.1.1");
-console.log(data.risk.index);
-
-if (data.usage?.mode === "anonymous") {
-  console.log("available:", data.usage.remaining);
-}
-```
-
-Pass `apiKey` to use Developer Account quota instead. `getUsage()` is account data and
-always requires a key - without one it throws `NetRiskScanConfigError` before any request
-is made:
+Supply `apiKey` to use the Developer API and read the account's quota:
 
 ```ts
 import { NetRiskScanClient, NetRiskScanApiError } from "netriskscan-cli";
@@ -812,7 +812,8 @@ See [examples/](examples/) for runnable scripts.
 
 ## Security
 
-- View the full saved key with auth show in an interactive terminal. Error output and browser URLs omit credentials.
+- The interactive CLI displays a newly saved key once after Google authorization.
+  Use `auth key` to view a saved key again. Error output and browser URLs omit the API key.
 - There is no telemetry: **the CLI does not collect usage analytics or telemetry** of any
   kind, in any version.
 - If `--debug` needs to show an authorization value, it is redacted
@@ -838,6 +839,7 @@ Endpoints called by the CLI:
 
 - `GET /v1/ip-risk/{ip}` with `ip-risk:read`
 - `GET /v1/usage` with `usage:read`
+- `POST /v1/cli/authorization` and its poll, exchange, and acknowledge endpoints for Google sign-in
 
 The [OpenAPI contract](https://www.netriskscan.com/assets/paid-api-v1.yaml) also
 documents the server-side batch endpoint. Key creation, rotation, and revocation
@@ -888,7 +890,8 @@ Yes - `netriskscan check <ip> --json` prints the raw API response, and
 
 ### Does NetRiskScan CLI work without an API key?
 
-The CLI requires a valid Developer API key. [Create and save one](#getting-an-api-key).
+The CLI obtains a key through [interactive Google authorization](#getting-an-api-key).
+For CI and machine output, set `NETRISKSCAN_API_KEY` before running the command.
 
 ## Official resources
 

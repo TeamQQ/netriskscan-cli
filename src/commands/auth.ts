@@ -4,11 +4,23 @@ import { NetRiskScanApiError } from "../client/errors.js";
 import { redactApiKey } from "../client/headers.js";
 import { CliError, commandFailure } from "../output/errors.js";
 import { printJson } from "../output/json.js";
-import { row } from "../output/format.js";
+import { formatNumber, formatUtcTimestamp, row } from "../output/format.js";
+import type { UsageResponse } from "../client/types.js";
 import { isInteractive, WEB_PAGES } from "../utils/browser.js";
-import { credentials, CredentialStoreUnavailable } from "../utils/credentials.js";
+import {
+  authorizationStorage,
+  credentials,
+  CredentialStoreUnavailable,
+} from "../utils/credentials.js";
 import { ExitCode } from "../utils/exitCode.js";
-import { createClient, isOfficialApi, runCommand, suppliedKey, validateKey } from "./session.js";
+import {
+  createClient,
+  isOfficialApi,
+  loginInteractively,
+  runCommand,
+  suppliedKey,
+  validateKey,
+} from "./session.js";
 
 interface AuthOptions {
   apiKey?: string;
@@ -18,6 +30,12 @@ interface AuthOptions {
 
 export function registerAuthCommand(program: Command): void {
   const auth = program.command("auth").description("Manage the locally stored Developer API key");
+
+  auth
+    .command("login")
+    .description("Sign in with Google and securely save a NetRiskScan API key")
+    .option("--json", "Return a machine-readable error when browser interaction is required")
+    .action((options: AuthOptions) => runCommand(options, () => loginInteractively(options)));
 
   auth
     .command("save")
@@ -30,6 +48,7 @@ export function registerAuthCommand(program: Command): void {
 
   auth
     .command("show")
+    .alias("key")
     .description("Display the full stored API key in an interactive terminal")
     .option("--json", "Return a machine-readable error without displaying the key")
     .action((options: AuthOptions) =>
@@ -38,7 +57,7 @@ export function registerAuthCommand(program: Command): void {
 
   auth
     .command("status")
-    .description("Show authentication, key source, and current plan")
+    .description("Show authentication, key source, current plan, and monthly quota")
     .option("--api-key <key>", "Check an explicit Developer API key")
     .option("--json", "Output machine-readable JSON with a masked key")
     .action((options: AuthOptions) => runCommand(options, () => showStatus(options)));
@@ -129,7 +148,7 @@ async function showKey(options: AuthOptions): Promise<void> {
   if (!key) {
     throw new CliError(
       "api_key_required",
-      "No stored API key. Create a key in the Developer Console and run auth save.",
+      "No stored API key. Run netriskscan auth login to sign in with Google.",
       ExitCode.AuthError,
       WEB_PAGES.keys,
     );
@@ -146,7 +165,7 @@ async function showKey(options: AuthOptions): Promise<void> {
     // The locally stored key is available to its owner even if the API is unreachable.
   }
   process.stdout.write(
-    `${row("Plan", plan)}\n${row("Developer account", "See Developer Console")}\n\nYour stored API key:\n${key}\n`,
+    `${row("Plan", plan)}\n\nYour stored API key is a sensitive credential. Keep it private.\n${key}\n`,
   );
 }
 
@@ -163,13 +182,13 @@ async function showStatus(options: AuthOptions): Promise<void> {
   }
   const key = supplied?.key ?? (isOfficialApi(options) ? stored : null);
   let status = "not_configured";
-  let plan: string | undefined;
+  let usage: UsageResponse | undefined;
   let failure: ReturnType<typeof commandFailure> | undefined;
   if (key) {
     try {
       const { data } = await createClient(key, { ...options, maxRetries: "0" }).getUsage();
       status = "active";
-      plan = data.plan;
+      usage = data;
     } catch (error) {
       failure = commandFailure(error);
       status = failure.info.code;
@@ -181,7 +200,10 @@ async function showStatus(options: AuthOptions): Promise<void> {
     status,
     source: supplied?.source ?? (key ? "os_credential_store" : undefined),
     key: key ? redactApiKey(key) : undefined,
-    plan,
+    plan: usage?.plan,
+    accountStatus: usage ? "active" : undefined,
+    quota: usage?.units,
+    quotaResetAt: usage?.period.end,
     storage,
     error: failure?.info,
   };
@@ -193,9 +215,18 @@ async function showStatus(options: AuthOptions): Promise<void> {
       row("Local credential", storage),
       row("Key source", details.source ?? "Unavailable"),
       row("Key", details.key ?? "Unavailable"),
-      row("Plan", plan ?? "Unavailable"),
-      row("Account / key name", "See Developer Console"),
+      row("Plan", usage?.plan ?? "Unavailable"),
+      row("Account status", usage ? "Active" : "Unavailable"),
+      row("Google account", "See Developer Console"),
     ];
+    if (usage) {
+      lines.push(
+        row("Monthly limit", formatNumber(usage.units.limit)),
+        row("Used", formatNumber(usage.units.used)),
+        row("Remaining", formatNumber(usage.units.remaining)),
+        row("Resets", formatUtcTimestamp(usage.period.end) ?? usage.period.end),
+      );
+    }
     if (failure) lines.push(failure.info.message);
     if (!key) lines.push(WEB_PAGES.keys);
     process.stdout.write(`${lines.join("\n")}\n`);
@@ -203,6 +234,7 @@ async function showStatus(options: AuthOptions): Promise<void> {
 }
 
 async function logout(options: AuthOptions): Promise<void> {
+  await authorizationStorage.remove();
   const removed = await credentials.remove();
   const environmentKeyConfigured = Boolean(process.env.NETRISKSCAN_API_KEY);
   if (options.json) {

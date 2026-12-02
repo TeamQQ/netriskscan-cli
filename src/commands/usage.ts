@@ -34,18 +34,24 @@ Notes:
 }
 
 async function runUsage(options: UsageOptions): Promise<void> {
-  const { key, client } = await requireSession(options);
+  const session = await requireSession(options);
   const spinner = options.json
     ? undefined
     : ora({
         text: "Fetching usage...",
         stream: process.stderr,
         isEnabled: process.stderr.isTTY,
-      }).start();
+      });
 
   try {
-    const { data, meta } = await client.getUsage();
-    spinner?.stop();
+    const { data, meta } = await session.request(async (client) => {
+      spinner?.start();
+      try {
+        return await client.getUsage();
+      } finally {
+        spinner?.stop();
+      }
+    });
 
     if (options.json) {
       printJson(data);
@@ -55,7 +61,8 @@ async function runUsage(options: UsageOptions): Promise<void> {
         renderVerboseMeta(meta);
       }
     }
-    if (isOfficialApi(options)) await rearmQuotaWarnings(key, data.units, data.period.start);
+    if (isOfficialApi(options))
+      await rearmQuotaWarnings(session.key, data.units, data.period.start);
   } finally {
     spinner?.stop();
   }

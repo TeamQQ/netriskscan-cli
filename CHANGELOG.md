@@ -1,3 +1,9 @@
+## Google authorization
+
+- Start the official Google authorization flow when a terminal query needs a key.
+- Save the exchanged key in the OS credential store and resume the original request.
+- Add `auth login`, `auth key`, and monthly usage details in `auth status`.
+
 # [2.0.0](https://github.com/TeamQQ/netriskscan-cli/compare/v1.6.2...v2.0.0) (2026-12-02)
 
 

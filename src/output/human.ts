@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import { quotaUsagePercent } from "../utils/quotaWarnings.js";
+import { WEB_PAGES } from "../utils/browser.js";
 import type {
   IpLocation,
   IpRiskResponse,
@@ -272,6 +273,7 @@ export function renderUsageResult(data: UsageResponse): void {
   lines.push(chalk.bold("Monthly quota period"));
   lines.push(row("Started", formatUtcTimestamp(data.period.start) ?? data.period.start));
   lines.push(row("Resets", formatUtcTimestamp(data.period.end) ?? data.period.end));
+  lines.push(row("Upgrade plans", WEB_PAGES.plans));
 
   process.stdout.write(`${lines.join("\n")}\n`);
 }

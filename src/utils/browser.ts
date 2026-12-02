@@ -5,6 +5,7 @@ export const WEB_PAGES = {
   plans: "https://www.netriskscan.com/pricing.html",
   billing: "https://www.netriskscan.com/developer/billing",
 } as const;
+export const AUTHORIZATION_PAGE = "https://www.netriskscan.com/developer/cli";
 
 export function isInteractive(machineOutput?: boolean): boolean {
   const ci = process.env.CI?.trim().toLowerCase();
@@ -18,9 +19,18 @@ export function isInteractive(machineOutput?: boolean): boolean {
   );
 }
 
-/** Only accepts known NetRiskScan HTTPS destinations. */
 export async function openBrowser(page: keyof typeof WEB_PAGES): Promise<boolean> {
-  const url = WEB_PAGES[page];
+  return launch(WEB_PAGES[page]);
+}
+
+export async function openAuthorizationBrowser(url: string): Promise<boolean> {
+  const destination = new URL(url);
+  if (destination.href.split("#", 1)[0] !== AUTHORIZATION_PAGE) return false;
+  return launch(destination.href);
+}
+
+/** Launch without a shell, including when a transaction URL contains ampersands. */
+async function launch(url: string): Promise<boolean> {
   const [command, ...args] =
     process.platform === "win32"
       ? ["rundll32.exe", "url.dll,FileProtocolHandler", url]

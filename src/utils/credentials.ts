@@ -8,10 +8,13 @@ export class CredentialStoreUnavailable extends Error {
   }
 }
 
-async function useStore<T>(operation: (entry: AsyncEntry) => Promise<T>): Promise<T> {
+async function useStore<T>(
+  operation: (entry: AsyncEntry) => Promise<T>,
+  name = "developer-api-key",
+): Promise<T> {
   try {
     const { AsyncEntry } = await import("@napi-rs/keyring");
-    const entry = new AsyncEntry("netriskscan-cli", "developer-api-key", {
+    const entry = new AsyncEntry("netriskscan-cli", name, {
       linux: { store: "secret-service" },
     });
     return await operation(entry);
@@ -24,4 +27,10 @@ export const credentials = {
   read: () => useStore((entry) => entry.getPassword()),
   save: (key: string) => useStore((entry) => entry.setPassword(key)),
   remove: () => useStore((entry) => entry.deleteCredential()),
+};
+
+export const authorizationStorage = {
+  read: () => useStore((entry) => entry.getSecret(), "google-authorization"),
+  save: (value: Uint8Array) => useStore((entry) => entry.setSecret(value), "google-authorization"),
+  remove: () => useStore((entry) => entry.deleteCredential(), "google-authorization"),
 };
