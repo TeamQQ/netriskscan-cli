@@ -1,3 +1,9 @@
+# [2.4.0](https://github.com/TeamQQ/netriskscan-cli/compare/v2.3.2...v2.4.0) (2026-12-02)
+
+
+### Features
+
+* **auth:** support portable API key configuration and strict precedence ([faffa07](https://github.com/TeamQQ/netriskscan-cli/commit/faffa078feb01403960ebe297061de82afc6d4a2))
 
 ## Multi-machine API key configuration
 
