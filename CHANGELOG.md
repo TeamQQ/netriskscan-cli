@@ -1,3 +1,10 @@
+## [2.4.1](https://github.com/TeamQQ/netriskscan-cli/compare/v2.4.0...v2.4.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **auth:** recover rejected local API keys ([bf4a169](https://github.com/TeamQQ/netriskscan-cli/commit/bf4a169fc6647804d3f769e9f452991faca57ea2))
+
 ### Saved credential recovery
 
 - Offer one desktop recovery flow for a rejected saved API key. Verify the
