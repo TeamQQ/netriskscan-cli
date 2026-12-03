@@ -1,3 +1,8 @@
+### First-time authentication
+
+- Use the same desktop authentication menu for missing and rejected local credentials.
+  First-time users can sign in with Google, enter an existing key, or exit.
+
 ## [2.4.1](https://github.com/TeamQQ/netriskscan-cli/compare/v2.4.0...v2.4.1) (2026-12-03)
 
 

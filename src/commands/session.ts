@@ -238,13 +238,38 @@ export async function requireSession(options: CommandOptions, allowLogin = true)
   if (selected) return makeSession(selected, options, allowLogin && canRecover);
   if (!allowLogin || !mayAuthorize(options)) throw credentialFailure(missingKey(options), "none");
 
+  const machineOutput = Boolean(options.json || options.jsonl);
+  const choice = machineOutput ? "google" : await chooseRecovery();
+  if (choice === "exit") throw credentialFailure(missingKey(options), "none");
+  return authenticateSession(choice, options);
+}
+
+async function authenticateSession(
+  choice: "google" | "key",
+  options: CommandOptions,
+): Promise<Session> {
+  const source = choice === "google" ? "google_oauth" : "recovery_input";
   try {
-    const credential = await authorizeGoogle({
-      machineOutput: Boolean(options.json || options.jsonl),
-    });
-    return resumeSession(credential, "google_oauth", options);
+    if (choice === "google") {
+      const credential = await authorizeGoogle({
+        machineOutput: Boolean(options.json || options.jsonl),
+      });
+      return resumeSession(credential, source, options);
+    }
+
+    const key = validateKey(await promptForKey());
+    if (isTemporaryAccessToken(key)) {
+      throw new CliError(
+        "invalid_api_key",
+        "Enter a permanent Developer API key.",
+        ExitCode.AuthError,
+      );
+    }
+    await verifyDeveloperCredential(key);
+    await credentials.save(key);
+    return resumeSession(key, source, options);
   } catch (error) {
-    throw credentialFailure(error, "google_oauth", true);
+    throw credentialFailure(error, source, true);
   }
 }
 
@@ -261,28 +286,11 @@ export async function requestWithRecovery<T>(
     const choice = await chooseRecovery(credentialSourceLabel(session.source));
     if (choice === "exit") throw original;
 
-    const source = choice === "google" ? "google_oauth" : "recovery_input";
+    const recovered = await authenticateSession(choice, options);
     try {
-      let credential: GoogleCredential;
-      if (choice === "google") {
-        credential = await authorizeGoogle();
-      } else {
-        const key = validateKey(await promptForKey());
-        if (isTemporaryAccessToken(key)) {
-          throw new CliError(
-            "invalid_api_key",
-            "Enter a permanent Developer API key.",
-            ExitCode.AuthError,
-          );
-        }
-        await verifyDeveloperCredential(key);
-        await credentials.save(key);
-        credential = key;
-      }
-      session = resumeSession(credential, source, options);
-      return { value: await request(session), session };
+      return { value: await request(recovered), session: recovered };
     } catch (replacementError) {
-      throw credentialFailure(replacementError, source, true);
+      throw credentialFailure(replacementError, recovered.source, true);
     }
   }
 }

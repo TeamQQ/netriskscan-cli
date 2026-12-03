@@ -65,7 +65,7 @@ Examples:
 
 Notes:
   Developer API requires a valid API Key.
-  In a desktop terminal, a rejected saved key can be recovered before retrying the check.
+  A desktop terminal offers an authentication menu if the local key is missing or rejected.
 `,
     )
     .action(async (ip: string, options: CheckOptions) => {

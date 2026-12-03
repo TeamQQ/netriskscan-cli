@@ -33,10 +33,11 @@ Use the CLI for investigations and operational tasks. Use the TypeScript client 
 npx netriskscan-cli check 8.8.8.8
 ```
 
-With a valid configured key, the lookup runs immediately. With no configured
-credential, a desktop terminal can open Google sign-in, save a newly issued key,
-and resume the lookup through a loopback callback on `127.0.0.1`. For servers or
-CI, inject `NETRISKSCAN_API_KEY` and use `--no-login`.
+With a valid configured key, the lookup runs immediately. In a desktop terminal,
+a missing or rejected saved key opens the authentication menu. Choose Google
+sign-in, enter an existing key using hidden input, or exit. The CLI verifies and
+saves a replacement before continuing the lookup. For servers or CI, inject
+`NETRISKSCAN_API_KEY` and use `--no-login`.
 
 ## Product overview
 
@@ -106,7 +107,7 @@ Credentials are selected in this order:
 1. `--api-key` for one command.
 2. `NETRISKSCAN_API_KEY` for the current environment.
 3. The local credential for the official API.
-4. Google sign-in on an eligible desktop terminal with no credential.
+4. The authentication menu on an eligible desktop terminal with no credential.
 
 A rejected argument or environment credential produces exit code 3 and identifies
 the exact input to update. CLI lookups require Developer API credentials and
@@ -182,10 +183,11 @@ for server-side revocation.
 ## Google OAuth sign-in
 
 Run `npx netriskscan-cli check 8.8.8.8` in a desktop terminal with no configured
-credential. The CLI opens Google sign-in using a loopback callback. For an
-eligible account with no active key, the server can create or recognize the
-Developer account and deliver a new key. The CLI verifies and saves the key, shows it once
-on stderr in human mode, then resumes the original query. JSON and JSONL mode
+credential and select Google sign-in from the menu. The CLI opens a browser and
+uses a loopback callback on `127.0.0.1`. For an eligible account with no active
+key, the server can create or recognize the Developer account and deliver a new
+key. The CLI verifies and saves the key, shows it once on stderr in human mode,
+then resumes the original query. JSON and JSONL mode
 keep machine-readable output on stdout and omit the plaintext key.
 
 Use `auth login` to start this flow explicitly. With a configured credential,
@@ -216,8 +218,9 @@ reports the service error and Request ID.
 The Developer API enforces account status, eligibility, and quota during sign-in
 and queries. Account restrictions, missing scopes, quota, rate limits, and network
 errors do not start recovery. For an exhausted monthly quota, use `netriskscan upgrade`.
-JSON and JSONL omit the recovery menu. Errors include the credential source when
-available. To repair a rejected local key before running an unattended query,
+JSON and JSONL omit the menu. With no key in an eligible desktop terminal, they
+can still open Google sign-in while keeping stdout machine-readable. Errors
+include the credential source when available. To repair a rejected local key before running an unattended query,
 sign in from a desktop terminal or supply an active key through your secret manager.
 
 ## CLI and TypeScript integration

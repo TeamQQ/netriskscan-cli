@@ -38,12 +38,15 @@ export async function promptForKey(): Promise<string> {
   }
 }
 
-export async function chooseRecovery(source: string): Promise<"google" | "key" | "exit"> {
+export async function chooseRecovery(source?: string): Promise<"google" | "key" | "exit"> {
   const input = createInterface({ input: process.stdin, output: process.stderr });
+  const reason = source
+    ? `Your saved API key is no longer valid.\nSource: ${source}\n\n`
+    : "No API key is configured.\n\n";
   process.stderr.write(
     "\nNetRiskScan Authentication\n\n" +
-      `Your saved API key is no longer valid.\nSource: ${source}\n\n` +
-      "Would you like to sign in with Google to restore access?\n\n" +
+      reason +
+      "Choose how to authenticate.\n\n" +
       "  1. Sign in with Google\n  2. Enter an existing API key\n  3. Exit\n\n",
   );
   try {

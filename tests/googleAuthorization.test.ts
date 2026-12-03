@@ -307,6 +307,31 @@ async function runCommand(...args: string[]) {
 const run = (...extra: string[]) => runCommand("check", "8.8.8.8", ...extra);
 
 describe("Google authorization and the original risk command", () => {
+  it("offers the same authentication menu for a first-time query and resumes with an entered key", async () => {
+    vi.mocked(chooseRecovery).mockResolvedValueOnce("key");
+    vi.mocked(promptForKey).mockResolvedValueOnce(key);
+    const service = api();
+    const result = await run();
+    expect(result.exit).toBe(0);
+    expect(vi.mocked(chooseRecovery).mock.calls).toEqual([[]]);
+    expect(service.calls).toEqual(["/v1/usage", "/v1/ip-risk/8.8.8.8"]);
+    expect(service.riskHeaders).toEqual([`Bearer ${key}`]);
+    expect(vi.mocked(credentials.save).mock.calls).toEqual([[key]]);
+    expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+    expect(result.stdout + result.stderr).not.toContain(key);
+  });
+
+  it("exits from the first-time menu without API calls, browser launch, or writes", async () => {
+    vi.mocked(chooseRecovery).mockResolvedValueOnce("exit");
+    const service = api();
+    const result = await run();
+    expect(result.exit).toBe(3);
+    expect(chooseRecovery).toHaveBeenCalledOnce();
+    expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+    expect(service.calls).toEqual([]);
+    expect(credentials.save).not.toHaveBeenCalled();
+  });
+
   it("reuses temporary access from explicit login when there is no saved permanent key", async () => {
     const service = api({ temporaryAccess: true });
     const login = await runCommand("auth", "login", "--temporary");
@@ -341,6 +366,7 @@ describe("Google authorization and the original risk command", () => {
     const service = api({ badState: true });
     const first = await run("--fail-below", "90");
     expect(first.exit).toBe(0);
+    expect(vi.mocked(chooseRecovery).mock.calls).toEqual([[]]);
     expect(first.stdout).not.toContain(key);
     const browserResponse = await service.browserResult;
     expect(browserResponse?.status).toBe(200);

@@ -6,6 +6,9 @@ import { credentials } from "../src/utils/credentials.js";
 import { mockResponse } from "./helpers.js";
 
 vi.mock("../src/commands/googleAuthorization.js", () => ({ authorizeGoogle: vi.fn() }));
+vi.mock("../src/commands/credentialInput.js", () => ({
+  chooseRecovery: vi.fn(async () => "google"),
+}));
 vi.mock("node:fs", async (original) => ({
   ...(await original<typeof import("node:fs")>()),
   existsSync: vi.fn(() => false),

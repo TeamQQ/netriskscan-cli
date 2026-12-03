@@ -43,10 +43,10 @@ Examples:
   $ netriskscan upgrade
 
 Developer API credentials are selected in this order: --api-key,
-NETRISKSCAN_API_KEY, then the local credential. With no credential, a desktop
-terminal can open Google sign-in, verify and save a new key, and resume the query.
-An explicitly rejected saved key can be replaced through the terminal recovery
-menu. Replace a rejected argument or environment key at its reported source.
+NETRISKSCAN_API_KEY, then the local credential. In a desktop terminal, a missing
+or rejected saved key opens the authentication menu. Choose Google sign-in,
+enter an existing key, or exit. A verified key is saved and the query resumes.
+Replace a rejected argument or environment key at its reported source.
 Use --no-login to disable automatic sign-in and recovery.
 
 Environment variables:
