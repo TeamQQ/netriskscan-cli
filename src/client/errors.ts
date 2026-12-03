@@ -74,6 +74,16 @@ export function isAccountRestrictedError(code?: string): boolean {
   return code !== undefined && ACCOUNT_RESTRICTED_ERROR_CODES.has(code);
 }
 
+export function isRejectedCredential(error: unknown): boolean {
+  return (
+    error instanceof NetRiskScanApiError &&
+    (error.status === 401 || error.status === 403) &&
+    ((error.code !== "api_key_required" && isRecoverableAuthError(error.status, error.code)) ||
+      error.code === "account_deleted" ||
+      (error.status === 403 && error.code === "api_key_disabled" && error.apiKeyExpired === true))
+  );
+}
+
 /**
  * Anonymous-trial allowance carried on a `429 anonymous_daily_limit_reached`.
  *

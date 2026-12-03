@@ -8,6 +8,7 @@ import { authorizeGoogle } from "../src/commands/googleAuthorization.js";
 import { registerAuthCommand } from "../src/commands/auth.js";
 import { registerCheckCommand } from "../src/commands/check.js";
 import { registerBatchCommand } from "../src/commands/batch.js";
+import { chooseRecovery, promptForKey } from "../src/commands/credentialInput.js";
 import { LOOPBACK_AUTHORIZATION_PAGE, openAuthorizationBrowser } from "../src/utils/browser.js";
 import {
   authorizationStorage,
@@ -27,6 +28,10 @@ vi.mock("../src/utils/browser.js", async (importOriginal) => ({
 vi.mock("../src/utils/installation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/installation.js")>()),
   getInstallationId: vi.fn(async () => "1".repeat(32)),
+}));
+vi.mock("../src/commands/credentialInput.js", () => ({
+  chooseRecovery: vi.fn(async () => "google"),
+  promptForKey: vi.fn(),
 }));
 vi.mock("../src/utils/credentials.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/credentials.js")>()),
@@ -103,12 +108,14 @@ interface FixtureOptions {
   loseFirstExchangeResponse?: boolean;
   existing?: boolean;
   temporaryAccess?: boolean;
-  exchangeError?: "scope_not_allowed" | "no_active_api_key";
+  exchangeError?: "scope_not_allowed" | "no_active_api_key" | "account_not_active";
   storeUnavailable?: boolean;
   firstRiskError?: string;
   riskStatus?: number;
   riskKeyExpired?: boolean;
   repeatRiskError?: boolean;
+  rejectReplacement?: boolean;
+  rejectRiskAt?: number;
 }
 
 const accessToken = `nrs_cli_${"t".repeat(120)}`;
@@ -126,10 +133,17 @@ function api(options: FixtureOptions = {}) {
   const fetch = vi.fn(async (input: string, init: RequestInit) => {
     const route = new URL(input).pathname;
     calls.push(route);
-    if (route === "/v1/usage") return mockResponse(403, { error: { code: "scope_not_allowed" } });
+    if (route === "/v1/usage") {
+      return options.rejectReplacement
+        ? mockResponse(401, { error: { code: "invalid_api_key", requestId: "req_replacement" } })
+        : mockResponse(403, { error: { code: "scope_not_allowed" } });
+    }
     if (route.startsWith("/v1/ip-risk/")) {
       riskHeaders.push(new Headers(init.headers).get("authorization"));
-      if (options.firstRiskError && (riskHeaders.length === 1 || options.repeatRiskError)) {
+      if (
+        options.firstRiskError &&
+        (riskHeaders.length === (options.rejectRiskAt ?? 1) || options.repeatRiskError)
+      ) {
         return mockResponse(
           options.riskStatus ?? 401,
           {
@@ -454,7 +468,7 @@ describe("Google authorization and the original risk command", () => {
     async (code) => {
       savedKey = "stale_local_key";
       const service = api({ firstRiskError: code, repeatRiskError: true });
-      expect((await run()).exit).toBe(3);
+      expect((await run("--no-login")).exit).toBe(3);
       expect(service.riskHeaders).toEqual(["Bearer stale_local_key"]);
       expect(openAuthorizationBrowser).not.toHaveBeenCalled();
     },
@@ -481,7 +495,7 @@ describe("Google authorization and the original risk command", () => {
       const result = await run("--api-key", "explicit_bad_key", "--json");
       expect(result.exit).toBe(3);
       expect(JSON.parse(result.stdout)).toMatchObject({
-        error: { code, action: expect.stringContaining("config set api-key") },
+        error: { code, source: "argument", action: expect.stringContaining("--api-key") },
       });
       expect(service.riskHeaders).toEqual(["Bearer explicit_bad_key"]);
       expect(openAuthorizationBrowser).not.toHaveBeenCalled();
@@ -550,7 +564,13 @@ describe("Google authorization and the original risk command", () => {
     const service = api({ firstRiskError: "invalid_api_key" });
     const result = await run("--json");
     expect(result.exit).toBe(3);
-    expect(JSON.parse(result.stdout)).toMatchObject({ error: { code: "invalid_api_key" } });
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      error: {
+        code: "invalid_api_key",
+        source: "environment",
+        action: expect.stringContaining("NETRISKSCAN_API_KEY"),
+      },
+    });
     expect(process.env.NETRISKSCAN_API_KEY).toBe("stale_env_key");
     expect(savedKey).toBe(key);
     expect(service.riskHeaders).toEqual(["Bearer stale_env_key"]);
@@ -558,19 +578,129 @@ describe("Google authorization and the original risk command", () => {
     expect(openAuthorizationBrowser).not.toHaveBeenCalled();
   });
 
-  it.each(["api_key_disabled", "account_not_active", "account_suspended"])(
-    "stops without re-login when account/key is restricted (%s)",
-    async (code) => {
-      savedKey = "restricted_key";
-      const service = api({ firstRiskError: code, riskStatus: 403 });
-      const result = await run("--json");
-      expect(result.exit).toBe(3);
-      expect(JSON.parse(result.stdout)).toMatchObject({ error: { code } });
-      expect(service.riskHeaders).toEqual(["Bearer restricted_key"]);
-      expect(openAuthorizationBrowser).not.toHaveBeenCalled();
-      expect(credentials.remove).not.toHaveBeenCalled();
+  it.each([
+    ["invalid_api_key", 401, false],
+    ["api_key_disabled", 403, true],
+    ["account_deleted", 403, false],
+  ] as const)(
+    "recovers explicitly rejected local credentials (%s)",
+    async (firstRiskError, riskStatus, riskKeyExpired) => {
+      savedKey = "stale_local_key";
+      const service = api({ firstRiskError, riskStatus, riskKeyExpired });
+      const result = await run();
+      expect(result.exit).toBe(0);
+      expect(chooseRecovery).toHaveBeenCalledOnce();
+      expect(openAuthorizationBrowser).toHaveBeenCalledOnce();
+      expect(savedKey).toBe(key);
+      expect(service.riskHeaders).toEqual(["Bearer stale_local_key", `Bearer ${key}`]);
+      expect(service.calls).toContain("/v1/usage");
     },
   );
+
+  it("preserves the previous credential when replacement validation is refused", async () => {
+    savedKey = "stale_local_key";
+    const service = api({ firstRiskError: "invalid_api_key", rejectReplacement: true });
+    const result = await run();
+    expect(result.exit).toBe(3);
+    expect(result.stderr).toContain("req_replacement");
+    expect(result.stderr).toContain("support");
+    expect(savedKey).toBe("stale_local_key");
+    expect(credentials.save).not.toHaveBeenCalled();
+    expect(openAuthorizationBrowser).toHaveBeenCalledOnce();
+    expect(service.riskHeaders).toHaveLength(1);
+  });
+
+  it("preserves the previous credential when recovery is declined", async () => {
+    vi.mocked(chooseRecovery).mockResolvedValueOnce("exit");
+    savedKey = "stale_local_key";
+    const service = api({ firstRiskError: "invalid_api_key" });
+    expect((await run()).exit).toBe(3);
+    expect(service.riskHeaders).toHaveLength(1);
+    expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+    expect(credentials.save).not.toHaveBeenCalled();
+    expect(credentials.remove).not.toHaveBeenCalled();
+  });
+
+  it("honors a server-side account ban during Google recovery", async () => {
+    savedKey = "stale_local_key";
+    const service = api({ firstRiskError: "invalid_api_key", exchangeError: "account_not_active" });
+    const result = await run();
+    expect(result.exit).toBe(3);
+    expect(result.stderr).toContain("inactive");
+    expect(service.issued).toBe(0);
+    expect(service.riskHeaders).toHaveLength(1);
+    expect(credentials.save).not.toHaveBeenCalled();
+    expect(savedKey).toBe("stale_local_key");
+  });
+
+  it("does not replay successful batch items when recovering rejected and unattempted rows", async () => {
+    savedKey = "stale_local_key";
+    const directory = await mkdtemp(join(tmpdir(), "netriskscan-batch-recovery-"));
+    try {
+      const file = join(directory, "ips.txt");
+      await writeFile(file, "8.8.8.8\n1.1.1.1\n9.9.9.9\n");
+      const service = api({ firstRiskError: "invalid_api_key", rejectRiskAt: 2 });
+      const result = await runCommand("batch", file, "--concurrency", "1");
+      expect(result.exit).toBe(0);
+      expect(chooseRecovery).toHaveBeenCalledOnce();
+      expect(service.calls.filter((route) => route.startsWith("/v1/ip-risk/"))).toEqual([
+        "/v1/ip-risk/8.8.8.8",
+        "/v1/ip-risk/1.1.1.1",
+        "/v1/ip-risk/1.1.1.1",
+        "/v1/ip-risk/9.9.9.9",
+      ]);
+      expect(service.riskHeaders).toEqual([
+        "Bearer stale_local_key",
+        "Bearer stale_local_key",
+        `Bearer ${key}`,
+        `Bearer ${key}`,
+      ]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("validates a hidden manually supplied key and stops after one replay if refused", async () => {
+    vi.mocked(chooseRecovery).mockResolvedValueOnce("key");
+    vi.mocked(promptForKey).mockResolvedValueOnce(key);
+    savedKey = "stale_local_key";
+    const service = api({ firstRiskError: "invalid_api_key", repeatRiskError: true });
+    const result = await run();
+    expect(result.exit).toBe(3);
+    expect(result.stderr).toContain("support");
+    expect(result.stderr).not.toContain(key);
+    expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+    expect(service.riskHeaders).toEqual(["Bearer stale_local_key", `Bearer ${key}`]);
+  });
+
+  it("forces a verified Google login despite a saved key and an environment override", async () => {
+    savedKey = "stale_local_key";
+    vi.stubEnv("NETRISKSCAN_API_KEY", "external_test_key");
+    const service = api();
+    expect((await runCommand("auth", "login", "--force")).exit).toBe(0);
+    expect(savedKey).toBe(key);
+    expect(openAuthorizationBrowser).toHaveBeenCalledOnce();
+    expect(service.calls).toContain("/v1/usage");
+    expect(service.riskHeaders).toHaveLength(0);
+  });
+
+  it.each([
+    "api_key_disabled",
+    "account_not_active",
+    "account_suspended",
+    "unknown_error",
+    "scope_not_allowed",
+  ])("stops without re-login when account/key is restricted (%s)", async (code) => {
+    savedKey = "restricted_key";
+    const service = api({ firstRiskError: code, riskStatus: 403 });
+    const result = await run();
+    expect(result.exit).toBe(code === "unknown_error" ? 4 : 3);
+    expect(result.stderr).toContain(code);
+    expect(service.riskHeaders).toEqual(["Bearer restricted_key"]);
+    expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+    expect(chooseRecovery).not.toHaveBeenCalled();
+    expect(credentials.remove).not.toHaveBeenCalled();
+  });
 
   it("does not open a browser on non-interactive invalid_api_key", async () => {
     savedKey = "stale_local_key";

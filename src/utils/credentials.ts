@@ -192,17 +192,42 @@ export const isTemporaryAccessToken = (value: unknown): value is string =>
   /^nrs_cli_[A-Za-z0-9_-]{80,504}$/.test(value);
 
 export function isKeySyntax(value: string): boolean {
-  return value.length <= 4096 && value.trim() === value && /^[A-Za-z0-9._~+/-]+=*$/.test(value);
+  return (
+    value.length <= 4096 &&
+    value.trim() === value &&
+    !/^(?:null|undefined)$/i.test(value) &&
+    /^[A-Za-z0-9._~+/-]+=*$/.test(value)
+  );
 }
 
+type KeyOrigin = "google_oauth" | "manual";
+
 export const credentials = {
-  async read(): Promise<{ key: string; storage: Storage } | null> {
+  async read(): Promise<{ key: string; storage: Storage; origin?: KeyOrigin } | null> {
     const { secret, storage } = await keyEntry.read();
     if (secret === null) return null;
+    if (secret.startsWith("{")) {
+      try {
+        const record = JSON.parse(secret) as { version?: number; origin?: KeyOrigin; key?: string };
+        if (
+          record.version === 1 &&
+          (record.origin === "google_oauth" || record.origin === "manual") &&
+          typeof record.key === "string" &&
+          isKeySyntax(record.key)
+        )
+          return { key: record.key, storage, origin: record.origin };
+      } catch {
+        throw storageError();
+      }
+      throw storageError();
+    }
+    if (secret.trim() === "" || /^(?:null|undefined)$/i.test(secret.trim())) return null;
     if (!isKeySyntax(secret)) throw storageError();
     return { key: secret, storage };
   },
-  save: keyEntry.save,
+  save(key: string, origin: KeyOrigin = "manual"): Promise<Storage> {
+    return keyEntry.save(JSON.stringify({ version: 1, key, origin }));
+  },
   remove: keyEntry.remove,
 };
 

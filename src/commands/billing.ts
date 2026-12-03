@@ -2,7 +2,13 @@ import type { Command } from "commander";
 import { CliError } from "../output/errors.js";
 import { isInteractive, openBrowser, WEB_PAGES } from "../utils/browser.js";
 import { ExitCode } from "../utils/exitCode.js";
-import { isOfficialApi, requireSession, runCommand, type CommandOptions } from "./session.js";
+import {
+  isOfficialApi,
+  requestWithRecovery,
+  requireSession,
+  runCommand,
+  type CommandOptions,
+} from "./session.js";
 
 export function registerBillingCommands(program: Command): void {
   for (const [name, page, description] of [
@@ -33,8 +39,10 @@ export function registerBillingCommands(program: Command): void {
               url,
             );
           }
-          const { client } = await requireSession(options, false);
-          const { data } = await client.getUsage();
+          const session = await requireSession(options, false);
+          const {
+            value: { data },
+          } = await requestWithRecovery(session, options, ({ client }) => client.getUsage());
           process.stderr.write(`Current plan: ${data.plan}\n`);
           if (!(await openBrowser(page))) {
             throw new CliError(

@@ -7,7 +7,10 @@ import { credentials, temporaryAccess } from "../src/utils/credentials.js";
 import { authorizeGoogle } from "../src/commands/googleAuthorization.js";
 import { mockResponse } from "./helpers.js";
 
-vi.mock("../src/commands/googleAuthorization.js", () => ({ authorizeGoogle: vi.fn() }));
+vi.mock("../src/commands/googleAuthorization.js", async (original) => ({
+  ...(await original<typeof import("../src/commands/googleAuthorization.js")>()),
+  authorizeGoogle: vi.fn(),
+}));
 vi.mock("../src/utils/browser.js", async (original) => ({
   ...(await original<typeof import("../src/utils/browser.js")>()),
   canAuthorizeInBrowser: () => true,
@@ -103,7 +106,8 @@ it("refuses a rejected environment key without reading or changing the local key
   expect(JSON.parse(result.stdout)).toMatchObject({
     error: {
       code: "invalid_api_key",
-      action: expect.stringContaining("config set api-key"),
+      source: "environment",
+      action: "Update the NETRISKSCAN_API_KEY environment variable and retry.",
     },
   });
   expect(result.stdout + result.stderr).not.toContain(env);

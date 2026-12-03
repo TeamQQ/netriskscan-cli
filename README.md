@@ -108,9 +108,9 @@ Credentials are selected in this order:
 3. The local credential for the official API.
 4. Google sign-in on an eligible desktop terminal with no credential.
 
-A rejected credential stays in place and produces a nonzero exit code. Replace
-it at the source shown by `auth status`. CLI lookups in version 2 require
-Developer API credentials and retain their JSON/JSONL success payloads.
+A rejected argument or environment credential produces exit code 3 and identifies
+the exact input to update. CLI lookups require Developer API credentials and
+retain their JSON/JSONL success payloads.
 
 ### One command or environment
 
@@ -169,6 +169,10 @@ the environment variable when the store is unavailable.
 `config set` saves a syntactically valid key locally without a network call.
 `auth status` reports the selected source, verification result, and any plan
 and quota the key can read. A network failure leaves the key unverified.
+The CLI reads 2.4.0 and earlier local records in place. Their sign-in origin is
+unknown because those records stored only the key. New local records include
+the origin. If you downgrade to 2.4.0 after saving with 2.4.1, supply the key
+through `NETRISKSCAN_API_KEY` or reconfigure it with the older CLI.
 `auth save` still validates a key provided through the environment or `--stdin`
 before saving. `auth show` and `auth key` use the same masked display and
 `--reveal` flag as `config get`. `auth logout` performs the same local cleanup. Local deletion leaves the server credential usable on other
@@ -180,12 +184,15 @@ for server-side revocation.
 Run `npx netriskscan-cli check 8.8.8.8` in a desktop terminal with no configured
 credential. The CLI opens Google sign-in using a loopback callback. For an
 eligible account with no active key, the server can create or recognize the
-Developer account and deliver a new key. The CLI saves the key, shows it once
+Developer account and deliver a new key. The CLI verifies and saves the key, shows it once
 on stderr in human mode, then resumes the original query. JSON and JSONL mode
 keep machine-readable output on stdout and omit the plaintext key.
 
 Use `auth login` to start this flow explicitly. With a configured credential,
-it verifies the selected key. When the account already has an active key, use a
+it verifies the selected key. Run `npx netriskscan-cli auth login --force` to start
+a fresh Google sign-in even if a credential is configured. A verified replacement
+updates this CLI's local credential. Other devices keep their current keys.
+When the account already has an active key, use a
 copy of that key. The server cannot recover the plaintext of an existing key.
 Without a copy, `auth login --temporary` can request short-lived query access
 for an existing account with an eligible key. A saved permanent key takes
@@ -195,7 +202,23 @@ The callback has a ten-minute deadline. If automatic browser launch fails on
 a desktop, open the printed link in a browser on the same machine. Ctrl+C
 cancels the authorization. CI, SSH, headless Linux, redirected output, and
 `batch -` without a key fail with an authentication error. `--no-login`
-also disables OAuth in an interactive terminal.
+also disables automatic sign-in and saved-key recovery in an interactive terminal.
+
+### Recover an invalid saved key
+
+If the API reports that a saved key is invalid, revoked, or expired, an eligible
+desktop terminal offers Google sign-in, hidden entry of an existing key, or exit.
+The previous local key stays available until a replacement passes server
+verification. The CLI resumes the original request once. Batch recovery retries
+only rejected and unattempted items. If the replacement is rejected, the CLI
+reports the service error and Request ID.
+
+The Developer API enforces account status, eligibility, and quota during sign-in
+and queries. Account restrictions, missing scopes, quota, rate limits, and network
+errors do not start recovery. For an exhausted monthly quota, use `netriskscan upgrade`.
+JSON and JSONL omit the recovery menu. Errors include the credential source when
+available. To repair a rejected local key before running an unattended query,
+sign in from a desktop terminal or supply an active key through your secret manager.
 
 ## CLI and TypeScript integration
 
@@ -913,7 +936,7 @@ has no active key. An `issued` response contains
 `accountEmail`, `keyId`, `encryptedApiKey` (base64), `encryption: "RSA-OAEP-256"`,
 and `expiresAt`. An `existing` response identifies an active account key and carries
 no ciphertext. The code is redeemable once. After saving or finding the matching
-key, the CLI acknowledges delivery.
+key and verifying it against the API, the CLI acknowledges delivery.
 
 The [OpenAPI contract](https://www.netriskscan.com/assets/paid-api-v1.yaml) also
 documents the server-side batch endpoint. Key creation, rotation, and revocation

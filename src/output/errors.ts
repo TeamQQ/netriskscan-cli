@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import {
+  isRejectedCredential,
   isMonthlyQuotaError,
   NetRiskScanApiError,
   NetRiskScanNetworkError,
@@ -17,6 +18,7 @@ export class CliError extends Error {
     message: string,
     readonly exitCode: ExitCodeValue,
     readonly url?: string,
+    readonly http?: { status: number; requestId?: string },
   ) {
     super(message);
   }
@@ -34,6 +36,35 @@ interface ErrorInfo {
   upgradeUrl?: string;
   url?: string;
   action?: string;
+  source?: CredentialSource;
+  localConfigStatus?: "unavailable" | "invalid";
+}
+
+export type CredentialSource =
+  | "argument"
+  | "environment"
+  | "os_credential_store"
+  | "credential_file"
+  | "os_temporary_access"
+  | "google_oauth"
+  | "recovery_input"
+  | "local_configuration"
+  | "none";
+
+const SOURCE_LABELS: Record<CredentialSource, string> = {
+  argument: "--api-key",
+  environment: "NETRISKSCAN_API_KEY",
+  os_credential_store: "Local configuration (OS credential store)",
+  credential_file: "Local configuration (credential file)",
+  os_temporary_access: "Local configuration (temporary Google access)",
+  google_oauth: "Google OAuth",
+  recovery_input: "API key entered during recovery",
+  local_configuration: "Local configuration",
+  none: "No credential configured",
+};
+
+export function credentialSourceLabel(source: CredentialSource): string {
+  return SOURCE_LABELS[source];
 }
 
 export interface CommandFailure {
@@ -42,7 +73,41 @@ export interface CommandFailure {
   cause: unknown;
 }
 
+export class CommandFailureError extends Error {
+  constructor(readonly failure: CommandFailure) {
+    super(failure.info.message);
+  }
+
+  get code(): string {
+    return this.failure.info.code;
+  }
+}
+
+export function credentialFailure(
+  cause: unknown,
+  source: CredentialSource,
+  afterAuthorization = false,
+): CommandFailureError {
+  const failure = commandFailure(cause);
+  failure.info.source = source;
+  if (
+    isRejectedCredential(failure.cause) ||
+    failure.info.code === "invalid_api_key" ||
+    (failure.info.code === "api_key_required" && source !== "none")
+  ) {
+    failure.info.action = afterAuthorization
+      ? "Check the Developer Console or contact support with the Request ID."
+      : source === "argument"
+        ? "Update the --api-key argument and retry."
+        : source === "environment"
+          ? "Update the NETRISKSCAN_API_KEY environment variable and retry."
+          : "Run netriskscan auth login --force or replace the saved key with netriskscan config set api-key.";
+  }
+  return new CommandFailureError(failure);
+}
+
 export function commandFailure(cause: unknown): CommandFailure {
+  if (cause instanceof CommandFailureError) return cause.failure;
   if (cause instanceof NetRiskScanApiError) {
     return {
       cause,
@@ -72,14 +137,19 @@ export function commandFailure(cause: unknown): CommandFailure {
     return {
       cause,
       exitCode: ExitCode.ApiError,
-      info: { code: "network_error", message: cause.message, requestId: cause.requestId },
+      info: {
+        code: "network_error",
+        message: cause.message,
+        requestId: cause.requestId,
+        action: "Check your connection and the NetRiskScan service status, then retry.",
+      },
     };
   }
   if (cause instanceof CliError) {
     return {
       cause,
       exitCode: cause.exitCode,
-      info: { code: cause.code, message: cause.message, url: cause.url },
+      info: { code: cause.code, message: cause.message, url: cause.url, ...cause.http },
     };
   }
   return {
@@ -110,6 +180,12 @@ function authenticationAction(code: string): string | undefined {
     case "plan_not_allowed":
     case "subscription_required":
       return "Run npx netriskscan-cli upgrade to view available plans.";
+    case "scope_not_allowed":
+      return "Use an API key that grants the required scope.";
+    case "rate_limit_exceeded":
+      return "Wait for the rate limit to reset before retrying.";
+    case "temporarily_unavailable":
+      return "Check the NetRiskScan service status and retry later.";
     default:
       return undefined;
   }
@@ -126,6 +202,10 @@ export function reportFailure(
     printJson({ error: info });
   } else if (isMonthlyQuotaError(info.code)) {
     const lines = ["", chalk.yellow("Monthly API quota exceeded.")];
+    if (info.status !== undefined) lines.push(row("Status", String(info.status)));
+    lines.push(row("Code", info.code));
+    if (info.source) lines.push(row("Source", credentialSourceLabel(info.source)));
+    if (info.requestId) lines.push(row("Request ID", info.requestId));
     if (info.plan) lines.push(row("Current plan", info.plan));
     if (info.quota?.limit !== undefined)
       lines.push(row("Monthly limit", formatNumber(info.quota.limit)));
@@ -137,20 +217,32 @@ export function reportFailure(
     lines.push("", "For more quota, run npx netriskscan-cli upgrade", info.upgradeUrl ?? "", "");
     process.stderr.write(lines.join("\n"));
   } else if (cause instanceof NetRiskScanApiError) {
-    printApiError(cause, options);
+    printApiError(cause, { ...options, source: info.source });
     if (info.action) process.stderr.write(`${info.action}\n`);
     if (info.upgradeUrl) process.stderr.write(`${info.upgradeUrl}\n`);
   } else if (cause instanceof NetRiskScanNetworkError) {
     printNetworkError(cause, options);
+    if (info.source) process.stderr.write(`${row("Source", credentialSourceLabel(info.source))}\n`);
+    if (info.requestId) process.stderr.write(`${row("Request ID", info.requestId)}\n`);
+    if (info.action) process.stderr.write(`${info.action}\n`);
   } else {
     process.stderr.write(`Error: ${info.message}\n`);
+    if (info.status !== undefined) {
+      process.stderr.write(`${row("Code", info.code)}\n${row("Status", String(info.status))}\n`);
+    }
+    if (info.source) process.stderr.write(`${row("Source", credentialSourceLabel(info.source))}\n`);
+    if (info.requestId) process.stderr.write(`${row("Request ID", info.requestId)}\n`);
+    if (info.action) process.stderr.write(`${info.action}\n`);
     if (info.url) process.stderr.write(`${info.url}\n`);
   }
 }
 
 const LABEL_WIDTH = 11;
 
-export function printApiError(err: NetRiskScanApiError, options: { debug?: boolean } = {}): void {
+export function printApiError(
+  err: NetRiskScanApiError,
+  options: { debug?: boolean; source?: CredentialSource } = {},
+): void {
   const lines = [
     "",
     chalk.red("NetRiskScan API error"),
@@ -159,6 +251,8 @@ export function printApiError(err: NetRiskScanApiError, options: { debug?: boole
     `${"Status".padEnd(LABEL_WIDTH)}${err.status}`,
     `${"Message".padEnd(LABEL_WIDTH)}${err.message}`,
   ];
+  if (options.source)
+    lines.push(`${"Source".padEnd(LABEL_WIDTH)}${credentialSourceLabel(options.source)}`);
   if (err.requestId) {
     lines.push(`${"Request ID".padEnd(LABEL_WIDTH)}${err.requestId}`);
   }

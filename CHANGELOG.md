@@ -1,3 +1,10 @@
+### Saved credential recovery
+
+- Offer one desktop recovery flow for a rejected saved API key. Verify the
+  Google-issued or entered replacement before saving, then retry the interrupted lookup.
+- Add `auth login --force` and identify the credential source in errors. Read existing
+  local records in place and record the origin of new credentials.
+
 # [2.4.0](https://github.com/TeamQQ/netriskscan-cli/compare/v2.3.2...v2.4.0) (2026-12-02)
 
 

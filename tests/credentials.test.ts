@@ -42,18 +42,23 @@ describe.skipIf(process.platform !== "linux")("headless credential file", () => 
 
     const contenders = [fixture, fixture + "_replacement"];
     await Promise.all(contenders.map((key) => credentials.save(key)));
-    expect(contenders).toContain(JSON.parse(await readFile(path, "utf8")));
+    const record = JSON.parse(JSON.parse(await readFile(path, "utf8")));
+    expect(contenders).toContain(record.key);
+    expect(record).toMatchObject({ version: 1, origin: "manual" });
     expect(await readdir(directory)).toEqual(["developer-api-key"]);
     await credentials.save(fixture);
 
     vi.stubEnv("HOME", secondMachine);
-    expect(await resolveApiKey({})).toBeNull();
+    expect(await resolveApiKey({})).toMatchObject({ selected: null, localConfigStatus: "missing" });
     await credentials.save(fixture);
     vi.stubEnv("HOME", machine);
     expect(await credentials.remove()).toBe(true);
-    expect(await resolveApiKey({})).toBeNull();
+    expect(await resolveApiKey({})).toMatchObject({ selected: null, localConfigStatus: "missing" });
     vi.stubEnv("HOME", secondMachine);
-    expect(await resolveApiKey({})).toEqual({ key: fixture, source: "credential_file" });
+    expect(await resolveApiKey({})).toMatchObject({
+      localConfigStatus: "read",
+      selected: { key: fixture, source: "credential_file", savedByGoogle: false },
+    });
   });
 
   it("returns a configuration error for unsafe permissions or damaged content", async () => {
@@ -64,8 +69,40 @@ describe.skipIf(process.platform !== "linux")("headless credential file", () => 
     await chmod(path, 0o600);
     await writeFile(path, "damaged");
     await expect(resolveApiKey({})).rejects.toMatchObject({ code: "invalid_credential_store" });
-    expect(await resolveApiKey({ apiKey: fixture })).toMatchObject({ source: "argument" });
+    expect(await resolveApiKey({ apiKey: fixture })).toMatchObject({
+      localConfigStatus: "not_read",
+      selected: { source: "argument", explicitlyProvided: true, savedByGoogle: false },
+    });
     expect(await credentials.remove()).toBe(true);
-    expect(await resolveApiKey({})).toBeNull();
+    expect(await resolveApiKey({})).toMatchObject({ selected: null });
   });
+
+  it("reads a v2.4.0 file in place and records provenance only after replacement", async () => {
+    await credentials.save(fixture);
+    const path = join(machine, ".netriskscan", "credentials", "developer-api-key");
+    await writeFile(path, JSON.stringify(fixture));
+    expect(await resolveApiKey({})).toMatchObject({
+      localConfigStatus: "read",
+      selected: { key: fixture, source: "credential_file", savedByGoogle: "unknown" },
+    });
+    expect(JSON.parse(await readFile(path, "utf8"))).toBe(fixture);
+    const replacement = fixture + "_recovered";
+    await credentials.save(replacement, "google_oauth");
+    expect(await resolveApiKey({})).toMatchObject({
+      selected: { key: replacement, source: "credential_file", savedByGoogle: true },
+    });
+  });
+
+  it.each(["", "  ", "null", "undefined"])(
+    "treats the historical placeholder %j as absent",
+    async (placeholder) => {
+      await credentials.save(fixture);
+      const path = join(machine, ".netriskscan", "credentials", "developer-api-key");
+      await writeFile(path, JSON.stringify(placeholder));
+      expect(await resolveApiKey({})).toMatchObject({
+        selected: null,
+        localConfigStatus: "missing",
+      });
+    },
+  );
 });

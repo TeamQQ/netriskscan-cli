@@ -37,14 +37,17 @@ Examples:
   $ netriskscan quota
   $ netriskscan batch ips.txt --jsonl
   $ netriskscan auth status
+  $ netriskscan auth login --force
   $ netriskscan config set api-key --stdin
   $ netriskscan config get api-key
   $ netriskscan upgrade
 
 Developer API credentials are selected in this order: --api-key,
 NETRISKSCAN_API_KEY, then the local credential. With no credential, a desktop
-terminal can open Google sign-in, save a new key and resume the query. Use
---no-login to disable browser sign-in. A rejected key must be replaced explicitly.
+terminal can open Google sign-in, verify and save a new key, and resume the query.
+An explicitly rejected saved key can be replaced through the terminal recovery
+menu. Replace a rejected argument or environment key at its reported source.
+Use --no-login to disable automatic sign-in and recovery.
 
 Environment variables:
   NETRISKSCAN_API_KEY      Supply a Developer API key from a secret manager in CI.

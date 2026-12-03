@@ -1,17 +1,53 @@
 import { DEFAULT_BASE_URL, NetRiskScanClient } from "../client/NetRiskScanClient.js";
-import { isMonthlyQuotaError, NetRiskScanApiError } from "../client/errors.js";
-import { commandFailure, reportFailure, CliError } from "../output/errors.js";
+import {
+  isMonthlyQuotaError,
+  isRejectedCredential,
+  NetRiskScanApiError,
+} from "../client/errors.js";
+import {
+  commandFailure,
+  credentialFailure,
+  credentialSourceLabel,
+  reportFailure,
+  CliError,
+  type CredentialSource,
+} from "../output/errors.js";
 import { canAuthorizeInBrowser, WEB_PAGES } from "../utils/browser.js";
-import { credentials, isKeySyntax, temporaryAccess } from "../utils/credentials.js";
+import {
+  credentials,
+  isKeySyntax,
+  isTemporaryAccessToken,
+  temporaryAccess,
+} from "../utils/credentials.js";
 import { resolveBaseUrl } from "../utils/env.js";
 import { ExitCode } from "../utils/exitCode.js";
-import { authorizeGoogle } from "./googleAuthorization.js";
+import {
+  authorizeGoogle,
+  verifyDeveloperCredential,
+  type GoogleCredential,
+} from "./googleAuthorization.js";
+import { chooseRecovery, promptForKey } from "./credentialInput.js";
 
 export interface ResolvedKey {
   key: string;
-  source:
-    "argument" | "environment" | "os_credential_store" | "credential_file" | "os_temporary_access";
+  source: CredentialSource;
+  explicitlyProvided: boolean;
+  savedByGoogle: boolean | "unknown";
   keyId?: string;
+}
+
+interface KeyResolution {
+  selected: ResolvedKey | null;
+  localConfigStatus: "not_read" | "missing" | "read";
+  canRecover: boolean;
+}
+
+interface Session {
+  client: NetRiskScanClient;
+  source: CredentialSource;
+  quotaWarningIdentity: string;
+  canRecover: boolean;
+  authorized: boolean;
 }
 
 export interface CommandOptions {
@@ -90,18 +126,58 @@ function invalidBaseUrl(): CliError {
   );
 }
 
-export async function resolveApiKey(options: CommandOptions): Promise<ResolvedKey | null> {
-  if (options.apiKey !== undefined) return { key: options.apiKey, source: "argument" };
+export async function resolveApiKey(options: CommandOptions): Promise<KeyResolution> {
   const environmentKey = process.env.NETRISKSCAN_API_KEY;
-  if (environmentKey !== undefined) return { key: environmentKey, source: "environment" };
+  const explicitKey = options.apiKey ?? environmentKey;
+  if (explicitKey !== undefined) {
+    return {
+      selected: {
+        key: explicitKey,
+        source: options.apiKey !== undefined ? "argument" : "environment",
+        explicitlyProvided: true,
+        savedByGoogle: false,
+      },
+      localConfigStatus: "not_read",
+      canRecover: false,
+    };
+  }
   // Keep persistent keys and automatic sign-in restricted to the official API.
-  if (!isOfficialApi(options)) return null;
-  const saved = await credentials.read();
-  if (saved) return { key: saved.key, source: saved.storage };
-  const access = await temporaryAccess.read();
-  return access
-    ? { key: access.accessToken, source: "os_temporary_access", keyId: access.keyId }
-    : null;
+  if (!isOfficialApi(options)) {
+    return { selected: null, localConfigStatus: "not_read", canRecover: false };
+  }
+  let selected: ResolvedKey | null = null;
+  try {
+    const saved = await credentials.read();
+    if (saved) {
+      selected = {
+        key: saved.key,
+        source: saved.storage,
+        explicitlyProvided: false,
+        savedByGoogle: saved.origin === undefined ? "unknown" : saved.origin === "google_oauth",
+      };
+    } else {
+      const access = await temporaryAccess.read();
+      if (access) {
+        selected = {
+          key: access.accessToken,
+          source: "os_temporary_access",
+          explicitlyProvided: false,
+          savedByGoogle: true,
+          keyId: access.keyId,
+        };
+      }
+    }
+  } catch (error) {
+    const failure = credentialFailure(error, "local_configuration");
+    failure.failure.info.localConfigStatus =
+      failure.code === "credential_store_unavailable" ? "unavailable" : "invalid";
+    throw failure;
+  }
+  return {
+    selected,
+    localConfigStatus: selected ? "read" : "missing",
+    canRecover: Boolean(selected && !options.json && !options.jsonl && mayAuthorize(options)),
+  };
 }
 
 export function mayAuthorize(options: CommandOptions): boolean {
@@ -111,31 +187,104 @@ export function mayAuthorize(options: CommandOptions): boolean {
 export function missingKey(options: CommandOptions): CliError {
   return new CliError(
     "api_key_required",
-    "Developer API requires an API key. Set NETRISKSCAN_API_KEY, pass --api-key, or run netriskscan config set api-key.",
+    "Run netriskscan auth login in a desktop terminal, set NETRISKSCAN_API_KEY, pass --api-key, or run netriskscan config set api-key.",
     ExitCode.AuthError,
     isOfficialApi(options) ? WEB_PAGES.keys : undefined,
   );
 }
 
-export async function requireSession(options: CommandOptions, allowLogin = true) {
-  const selected = await resolveApiKey(options);
-  if (selected) {
+function makeSession(
+  selected: ResolvedKey,
+  options: CommandOptions,
+  canRecover = false,
+  authorized = false,
+): Session {
+  try {
     return {
       client: createClient(selected.key, options),
+      source: selected.source,
       quotaWarningIdentity: selected.keyId ? `cli-key:${selected.keyId}` : selected.key,
+      canRecover: canRecover && !selected.explicitlyProvided,
+      authorized,
     };
+  } catch (error) {
+    throw credentialFailure(error, selected.source, authorized);
   }
-  if (!allowLogin || !mayAuthorize(options)) throw missingKey(options);
+}
 
-  const authorized = await authorizeGoogle({
-    machineOutput: Boolean(options.json || options.jsonl),
-  });
-  const key = typeof authorized === "string" ? authorized : authorized.accessToken;
+function resumeSession(
+  credential: GoogleCredential,
+  source: "google_oauth" | "recovery_input",
+  options: CommandOptions,
+): Session {
+  const session = makeSession(
+    {
+      key: typeof credential === "string" ? credential : credential.accessToken,
+      keyId: typeof credential === "string" ? undefined : credential.keyId,
+      source,
+      explicitlyProvided: false,
+      savedByGoogle: source === "google_oauth",
+    },
+    options,
+    false,
+    true,
+  );
   process.stderr.write("Authentication completed. Resuming previous request…\n");
-  return {
-    client: createClient(key, options),
-    quotaWarningIdentity: typeof authorized === "string" ? key : `cli-key:${authorized.keyId}`,
-  };
+  return session;
+}
+
+export async function requireSession(options: CommandOptions, allowLogin = true): Promise<Session> {
+  const { selected, canRecover } = await resolveApiKey(options);
+  if (selected) return makeSession(selected, options, allowLogin && canRecover);
+  if (!allowLogin || !mayAuthorize(options)) throw credentialFailure(missingKey(options), "none");
+
+  try {
+    const credential = await authorizeGoogle({
+      machineOutput: Boolean(options.json || options.jsonl),
+    });
+    return resumeSession(credential, "google_oauth", options);
+  } catch (error) {
+    throw credentialFailure(error, "google_oauth", true);
+  }
+}
+
+export async function requestWithRecovery<T>(
+  session: Session,
+  options: CommandOptions,
+  request: (session: Session) => Promise<T>,
+): Promise<{ value: T; session: Session }> {
+  try {
+    return { value: await request(session), session };
+  } catch (error) {
+    const original = credentialFailure(error, session.source, session.authorized);
+    if (!session.canRecover || !isRejectedCredential(original.failure.cause)) throw original;
+    const choice = await chooseRecovery(credentialSourceLabel(session.source));
+    if (choice === "exit") throw original;
+
+    const source = choice === "google" ? "google_oauth" : "recovery_input";
+    try {
+      let credential: GoogleCredential;
+      if (choice === "google") {
+        credential = await authorizeGoogle();
+      } else {
+        const key = validateKey(await promptForKey());
+        if (isTemporaryAccessToken(key)) {
+          throw new CliError(
+            "invalid_api_key",
+            "Enter a permanent Developer API key.",
+            ExitCode.AuthError,
+          );
+        }
+        await verifyDeveloperCredential(key);
+        await credentials.save(key);
+        credential = key;
+      }
+      session = resumeSession(credential, source, options);
+      return { value: await request(session), session };
+    } catch (replacementError) {
+      throw credentialFailure(replacementError, source, true);
+    }
+  }
 }
 
 /** Consult usage only after the server has refused a risk request for monthly exhaustion. */

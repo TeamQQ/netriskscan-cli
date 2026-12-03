@@ -1,15 +1,13 @@
-import { createInterface } from "node:readline";
-import { Writable } from "node:stream";
 import type { Command } from "commander";
-import { DEFAULT_BASE_URL } from "../client/NetRiskScanClient.js";
 import {
   isAccountRestrictedError,
   isRecoverableAuthError,
+  isRejectedCredential,
   NetRiskScanApiError,
 } from "../client/errors.js";
 import { redactApiKey } from "../client/headers.js";
 import type { UsageResponse } from "../client/types.js";
-import { CliError, commandFailure } from "../output/errors.js";
+import { CliError, credentialFailure } from "../output/errors.js";
 import { formatNumber, formatUtcTimestamp, row } from "../output/format.js";
 import { printJson } from "../output/json.js";
 import { WEB_PAGES } from "../utils/browser.js";
@@ -21,7 +19,12 @@ import {
   temporaryAccess,
 } from "../utils/credentials.js";
 import { ExitCode } from "../utils/exitCode.js";
-import { authorizeGoogle } from "./googleAuthorization.js";
+import {
+  authorizeGoogle,
+  isUsageScopeRefusal,
+  verifyDeveloperCredential,
+} from "./googleAuthorization.js";
+import { promptForKey } from "./credentialInput.js";
 import {
   createClient,
   mayAuthorize,
@@ -30,13 +33,13 @@ import {
   runCommand,
   validateKey,
   type CommandOptions,
-  type ResolvedKey,
 } from "./session.js";
 
 interface AuthOptions extends CommandOptions {
   stdin?: boolean;
   reveal?: boolean;
   temporary?: boolean;
+  force?: boolean;
 }
 
 export function registerAuthCommand(program: Command): void {
@@ -45,20 +48,41 @@ export function registerAuthCommand(program: Command): void {
   auth
     .command("login")
     .description("Verify a configured key or sign in with Google")
+    .option("--force", "Sign in again and update only the local credential after verification")
     .option("--api-key <key>", "Use an existing Developer API key for this command")
     .option("--no-login", "Disable browser sign-in")
     .option("--temporary", "Request temporary query access for a Google account with an active key")
     .option("--json", "Output machine-readable status or errors")
     .action((options: AuthOptions) =>
       runCommand(options, async () => {
-        const selected = await resolveApiKey(options);
-        if (selected) return showStatus(options, selected);
-        if (!mayAuthorize(options)) throw missingKey(options);
-        await authorizeGoogle({
-          machineOutput: Boolean(options.json),
-          operation: options.temporary ? "check" : undefined,
-          requireStoredAccess: true,
-        });
+        if (!options.force) {
+          const resolution = await resolveApiKey(options);
+          if (resolution.selected) return showStatus(options, resolution);
+        }
+        if (!mayAuthorize(options)) {
+          if (!options.force) throw missingKey(options);
+          throw new CliError(
+            "browser_required",
+            "Run auth login --force in a supported desktop terminal with browser sign-in enabled.",
+            ExitCode.AuthError,
+            WEB_PAGES.keys,
+          );
+        }
+        if (options.force) {
+          process.stderr.write(
+            "Google sign-in updates this CLI's local credential after verification. Keys on other devices remain active.\n",
+          );
+        }
+        try {
+          await authorizeGoogle({
+            machineOutput: Boolean(options.json),
+            operation: options.temporary ? "check" : undefined,
+            requireStoredAccess: true,
+            fresh: options.force,
+          });
+        } catch (error) {
+          throw credentialFailure(error, "google_oauth", true);
+        }
         if (options.json) printJson({ configured: true, source: "google_oauth" });
       }),
     );
@@ -174,41 +198,6 @@ async function readStdinKey(): Promise<string> {
   return input.trim();
 }
 
-async function promptForKey(): Promise<string> {
-  if (!process.stdin.isTTY || !process.stderr.isTTY) {
-    throw new CliError(
-      "key_input_required",
-      "Use an interactive terminal or pipe the API key into config set api-key --stdin.",
-      ExitCode.InvalidArgument,
-    );
-  }
-  const muted = new Writable({
-    write(_chunk, _encoding, done) {
-      done();
-    },
-  });
-  const input = createInterface({
-    input: process.stdin,
-    output: muted,
-    terminal: true,
-    historySize: 0,
-  });
-  process.stderr.write("API key: ");
-  try {
-    return await new Promise<string>((resolve, reject) => {
-      const cancel = () =>
-        reject(new CliError("key_input_canceled", "API key input canceled.", ExitCode.AuthError));
-      input.once("line", resolve);
-      input.once("SIGINT", cancel);
-      input.once("close", cancel);
-      input.once("error", cancel);
-    });
-  } finally {
-    input.close();
-    process.stderr.write("\n");
-  }
-}
-
 function permanentKey(value: string): string {
   const key = validateKey(value);
   if (isTemporaryAccessToken(key)) {
@@ -226,12 +215,7 @@ async function saveLegacyKey(options: AuthOptions): Promise<void> {
   if (value === undefined) throw missingKey(options);
 
   const key = permanentKey(value);
-  const client = createClient(key, { baseUrl: DEFAULT_BASE_URL, maxRetries: "0" });
-  try {
-    await client.getUsage();
-  } catch (error) {
-    if (!isScopeRefusal(error)) throw error;
-  }
+  await verifyDeveloperCredential(key);
   await saveKey(key, options);
 }
 
@@ -256,20 +240,15 @@ async function showKey(options: AuthOptions): Promise<void> {
   else process.stdout.write(`${key}\n`);
 }
 
-function isScopeRefusal(error: unknown): boolean {
-  return (
-    error instanceof NetRiskScanApiError &&
-    error.status === 403 &&
-    error.code === "scope_not_allowed"
-  );
-}
-
-async function showStatus(options: AuthOptions, selected: ResolvedKey | null): Promise<void> {
+async function showStatus(
+  options: AuthOptions,
+  { selected, localConfigStatus, canRecover }: Awaited<ReturnType<typeof resolveApiKey>>,
+): Promise<void> {
   let status = "not_configured";
   let usage: UsageResponse | undefined;
   let verified = false;
   let accountStatus: string | undefined;
-  let failure: ReturnType<typeof commandFailure> | undefined;
+  let failure: ReturnType<typeof credentialFailure>["failure"] | undefined;
   if (selected) {
     try {
       const { data } = await createClient(selected.key, { ...options, maxRetries: "0" }).getUsage();
@@ -278,8 +257,8 @@ async function showStatus(options: AuthOptions, selected: ResolvedKey | null): P
       accountStatus = "active";
       status = "active";
     } catch (error) {
-      failure = commandFailure(error);
-      if (isScopeRefusal(error)) {
+      failure = credentialFailure(error, selected.source).failure;
+      if (isUsageScopeRefusal(error)) {
         // The API authenticates the key before checking usage:read.
         verified = true;
         status = "active";
@@ -289,7 +268,7 @@ async function showStatus(options: AuthOptions, selected: ResolvedKey | null): P
         status =
           error instanceof CliError && error.code === "invalid_api_key" ? "invalid" : "unverified";
         if (error instanceof NetRiskScanApiError) {
-          if (error.apiKeyExpired || isRecoverableAuthError(error.status, error.code)) {
+          if (isRejectedCredential(error) || isRecoverableAuthError(error.status, error.code)) {
             status = "invalid";
           } else if (isAccountRestrictedError(error.code)) {
             status = "restricted";
@@ -305,6 +284,10 @@ async function showStatus(options: AuthOptions, selected: ResolvedKey | null): P
     verified,
     status,
     source: selected?.source,
+    explicitlyProvided: selected?.explicitlyProvided,
+    savedByGoogle: selected?.savedByGoogle,
+    localConfigStatus,
+    canRecover,
     key:
       selected && isKeySyntax(selected.key) && !isTemporaryAccessToken(selected.key)
         ? redactApiKey(selected.key)

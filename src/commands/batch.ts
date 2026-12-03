@@ -1,18 +1,30 @@
 import type { Command } from "commander";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
-import { isMonthlyQuotaError, NetRiskScanApiError } from "../client/errors.js";
+import {
+  isMonthlyQuotaError,
+  isRejectedCredential,
+  NetRiskScanApiError,
+} from "../client/errors.js";
 import type { IpRiskResponse, QuotaInfo } from "../client/types.js";
 import { isValidIp } from "../utils/ip.js";
 import { runPool } from "../utils/pool.js";
 import { ExitCode, exitCodeForApiErrorCode, type ExitCodeValue } from "../utils/exitCode.js";
 import { printJsonLine } from "../output/jsonl.js";
 import { renderBatchTable } from "../output/table.js";
-import { CliError, commandFailure, reportFailure } from "../output/errors.js";
+import {
+  CliError,
+  CommandFailureError,
+  commandFailure,
+  credentialFailure,
+  reportFailure,
+  type CredentialSource,
+} from "../output/errors.js";
 import { warnAboutQuota } from "../utils/quotaWarnings.js";
 import {
   isOfficialApi,
   quotaFailure,
+  requestWithRecovery,
   requireSession,
   runCommand,
   type CommandOptions,
@@ -25,6 +37,8 @@ export interface BatchItemError {
   code: string;
   message: string;
   requestId?: string;
+  status?: number;
+  source?: CredentialSource;
   quota?: QuotaInfo;
   plan?: string;
   resetAt?: string;
@@ -46,7 +60,7 @@ export function registerBatchCommand(program: Command): void {
     .command("batch <file>")
     .description("Check multiple IP addresses (client-side batch over GET /v1/ip-risk/{ip})")
     .option("--api-key <key>", "Developer API key for this command")
-    .option("--no-login", "Disable automatic Google login")
+    .option("--no-login", "Disable automatic Google sign-in and saved-key recovery")
     .option("--base-url <url>", "Override the API base URL (advanced)")
     .option(
       "--concurrency <n>",
@@ -108,12 +122,14 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
     throw new CliError("empty_input", "No IP addresses found in input.", ExitCode.InvalidArgument);
   }
 
-  const session = await requireSession(options, file !== "-");
+  let session = await requireSession(options, file !== "-");
   const concurrency = parseConcurrency(options.concurrency);
   let strongestQuota: QuotaInfo | undefined;
   let blocked: NetRiskScanApiError | undefined;
   let quotaBlock: NetRiskScanApiError | undefined;
-  const results = await runPool(ips, concurrency, async (ip): Promise<BatchItemResult> => {
+  let rejected = new Set<BatchItemResult>();
+  let otherRefusal = false;
+  const runItem = async (ip: string): Promise<BatchItemResult> => {
     if (!isValidIp(ip)) {
       return {
         ip,
@@ -122,8 +138,12 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
       };
     }
     if (blocked) {
-      const { action, upgradeUrl } = commandFailure(blocked).info;
-      return {
+      const { action, upgradeUrl, source, status } = credentialFailure(
+        blocked,
+        session.source,
+        session.authorized,
+      ).failure.info;
+      const item: BatchItemResult = {
         ip,
         ok: false,
         error: {
@@ -131,9 +151,13 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
           message: "Skipped after the server refused a preceding request.",
           action,
           upgradeUrl,
+          source,
+          status,
           attempted: false,
         },
       };
+      if (isRejectedCredential(blocked)) rejected.add(item);
+      return item;
     }
     try {
       const { data, meta } = await session.client.checkIp(ip);
@@ -145,19 +169,60 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
       }
       return { ip, ok: true, result: data };
     } catch (err) {
-      const { code, message, requestId, action, upgradeUrl } = commandFailure(err).info;
+      const failure = credentialFailure(err, session.source, session.authorized).failure;
+      const { code, message, requestId, action, upgradeUrl, source, status } = failure.info;
+      const item: BatchItemResult = {
+        ip,
+        ok: false,
+        error: { code, message, requestId, action, upgradeUrl, source, status },
+      };
       if (err instanceof NetRiskScanApiError) {
         if (isMonthlyQuotaError(code)) {
           quotaBlock ??= err;
           blocked ??= err;
         } else if (exitCodeForApiErrorCode(code) === ExitCode.AuthError) {
           blocked ??= err;
+          if (!isRejectedCredential(err)) otherRefusal = true;
         }
       }
-      return { ip, ok: false, error: { code, message, requestId, action, upgradeUrl } };
+      if (isRejectedCredential(err)) rejected.add(item);
+      return item;
     }
-  });
-  const failure = quotaBlock ? await quotaFailure(quotaBlock, session.client) : undefined;
+  };
+  const results = await runPool(ips, concurrency, runItem);
+  let recoveryFailure: ReturnType<typeof commandFailure> | undefined;
+  if (
+    session.canRecover &&
+    !quotaBlock &&
+    !otherRefusal &&
+    blocked &&
+    isRejectedCredential(blocked)
+  ) {
+    const originalSession = session;
+    const initialRefusal = blocked;
+    const retryIndices = results.flatMap((item, index) => (rejected.has(item) ? [index] : []));
+    try {
+      await requestWithRecovery(originalSession, options, async (current) => {
+        if (current === originalSession) throw initialRefusal;
+        session = current;
+        blocked = undefined;
+        rejected = new Set();
+        const retried = await runPool(retryIndices, concurrency, (index) => runItem(ips[index]));
+        retryIndices.forEach((index, offset) => {
+          results[index] = retried[offset];
+        });
+      });
+    } catch (error) {
+      const failure = commandFailure(error);
+      if (failure.cause !== initialRefusal) recoveryFailure = failure;
+    }
+  }
+  const failure = quotaBlock
+    ? credentialFailure(
+        new CommandFailureError(await quotaFailure(quotaBlock, session.client)),
+        session.source,
+      ).failure
+    : undefined;
 
   if (options.jsonl) {
     for (const item of results) {
@@ -170,12 +235,14 @@ async function runBatch(file: string, options: BatchOptions): Promise<void> {
   } else {
     renderBatchTable(results);
     if (failure) reportFailure(failure);
-    else if (blocked) reportFailure(commandFailure(blocked));
+    else if (recoveryFailure) reportFailure(recoveryFailure);
+    else if (blocked)
+      reportFailure(credentialFailure(blocked, session.source, session.authorized).failure);
     else if (strongestQuota && isOfficialApi(options))
       await warnAboutQuota(session.quotaWarningIdentity, strongestQuota);
   }
 
-  process.exitCode = computeBatchExitCode(results);
+  process.exitCode = recoveryFailure?.exitCode ?? computeBatchExitCode(results);
 }
 
 function computeBatchExitCode(results: readonly BatchItemResult[]): ExitCodeValue {

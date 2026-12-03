@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 
 export const WEB_PAGES = {
   keys: "https://www.netriskscan.com/developer/keys",
@@ -13,6 +14,7 @@ export function isInteractive(machineOutput?: boolean): boolean {
     !machineOutput &&
     process.stdin.isTTY &&
     process.stdout.isTTY &&
+    process.stderr.isTTY &&
     (!ci || ci === "false" || ci === "0") &&
     !process.env.GITHUB_ACTIONS &&
     !process.env.TF_BUILD,
@@ -22,6 +24,11 @@ export function isInteractive(machineOutput?: boolean): boolean {
 export function canAuthorizeInBrowser(): boolean {
   if (!isInteractive()) return false;
   if (process.env.SSH_CONNECTION || process.env.SSH_TTY) return false;
+  if (
+    process.platform === "linux" &&
+    (existsSync("/.dockerenv") || existsSync("/run/.containerenv"))
+  )
+    return false;
   return (
     process.platform !== "linux" || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)
   );

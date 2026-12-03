@@ -5,11 +5,12 @@ import { isValidIp } from "../utils/ip.js";
 import { ExitCode, type ExitCodeValue } from "../utils/exitCode.js";
 import { renderCheckResult, renderVerboseMeta } from "../output/human.js";
 import { printJson } from "../output/json.js";
-import { CliError, reportFailure } from "../output/errors.js";
+import { CliError, CommandFailureError } from "../output/errors.js";
 import { warnAboutQuota } from "../utils/quotaWarnings.js";
 import {
   isOfficialApi,
   quotaFailure,
+  requestWithRecovery,
   requireSession,
   runCommand,
   type CommandOptions,
@@ -39,7 +40,7 @@ export function registerCheckCommand(program: Command): void {
     .command("check <ip>")
     .description("Check IP risk and network intelligence")
     .option("--api-key <key>", "Developer API key for this command")
-    .option("--no-login", "Disable automatic Google login")
+    .option("--no-login", "Disable automatic Google sign-in and saved-key recovery")
     .option("--base-url <url>", "Override the API base URL (advanced)")
     .option("--json", "Output machine-readable JSON")
     .option("--verbose", "Show rate limit, quota and request id")
@@ -64,6 +65,7 @@ Examples:
 
 Notes:
   Developer API requires a valid API Key.
+  In a desktop terminal, a rejected saved key can be recovered before retrying the check.
 `,
     )
     .action(async (ip: string, options: CheckOptions) => {
@@ -92,7 +94,7 @@ async function runCheck(ip: string, options: CheckOptions): Promise<void> {
     );
   }
 
-  const session = await requireSession(options);
+  const initialSession = await requireSession(options);
 
   const spinner = useJson
     ? undefined
@@ -102,28 +104,29 @@ async function runCheck(ip: string, options: CheckOptions): Promise<void> {
         isEnabled: process.stderr.isTTY,
       });
 
-  try {
+  const {
+    value: { data, meta },
+    session,
+  } = await requestWithRecovery(initialSession, options, async ({ client }) => {
     spinner?.start();
-    const { data, meta } = await session.client.checkIp(ip);
-    spinner?.stop();
-
-    if (useJson) {
-      printJson(data);
-    } else {
-      renderCheckResult(ip, data);
-      if (options.verbose) {
-        renderVerboseMeta(meta);
-      }
-      if (isOfficialApi(options)) await warnAboutQuota(session.quotaWarningIdentity, meta.quota);
+    try {
+      return await client.checkIp(ip);
+    } catch (error) {
+      throw new CommandFailureError(await quotaFailure(error, client));
+    } finally {
+      spinner?.stop();
     }
+  });
 
-    process.exitCode = evaluateCiPolicy(data, options);
-  } catch (err) {
-    spinner?.stop();
-    const failure = await quotaFailure(err, session.client);
-    reportFailure(failure, options);
-    process.exitCode = failure.exitCode;
+  if (useJson) {
+    printJson(data);
+  } else {
+    renderCheckResult(ip, data);
+    if (options.verbose) renderVerboseMeta(meta);
+    if (isOfficialApi(options)) await warnAboutQuota(session.quotaWarningIdentity, meta.quota);
   }
+
+  process.exitCode = evaluateCiPolicy(data, options);
 }
 
 function evaluateCiPolicy(data: IpRiskResponse, options: CheckOptions): ExitCodeValue {
