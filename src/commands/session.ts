@@ -24,6 +24,7 @@ import { ExitCode } from "../utils/exitCode.js";
 import {
   authorizeGoogle,
   verifyDeveloperCredential,
+  type AuthorizationOperation,
   type GoogleCredential,
 } from "./googleAuthorization.js";
 import { chooseRecovery, promptForKey } from "./credentialInput.js";
@@ -185,11 +186,14 @@ export function mayAuthorize(options: CommandOptions): boolean {
 }
 
 export function missingKey(options: CommandOptions): CliError {
+  const official = isOfficialApi(options);
   return new CliError(
     "api_key_required",
-    "Run netriskscan auth login in a desktop terminal, set NETRISKSCAN_API_KEY, pass --api-key, or run netriskscan config set api-key.",
+    "NetRiskScan API key required. Set NETRISKSCAN_API_KEY, pass --api-key, or run netriskscan config set api-key.",
     ExitCode.AuthError,
-    isOfficialApi(options) ? WEB_PAGES.keys : undefined,
+    official ? WEB_PAGES.register : undefined,
+    undefined,
+    official ? { freeMonthlyQuota: 5000 } : undefined,
   );
 }
 
@@ -229,11 +233,16 @@ function resumeSession(
     false,
     true,
   );
-  process.stderr.write("Authentication completed. Resuming previous request…\n");
+  if (!options.json && !options.jsonl)
+    process.stderr.write("Authentication completed. Resuming previous request…\n");
   return session;
 }
 
-export async function requireSession(options: CommandOptions, allowLogin = true): Promise<Session> {
+export async function requireSession(
+  options: CommandOptions,
+  allowLogin = true,
+  operation: AuthorizationOperation = "check",
+): Promise<Session> {
   const { selected, canRecover } = await resolveApiKey(options);
   if (selected) return makeSession(selected, options, allowLogin && canRecover);
   if (!allowLogin || !mayAuthorize(options)) throw credentialFailure(missingKey(options), "none");
@@ -241,18 +250,20 @@ export async function requireSession(options: CommandOptions, allowLogin = true)
   const machineOutput = Boolean(options.json || options.jsonl);
   const choice = machineOutput ? "google" : await chooseRecovery();
   if (choice === "exit") throw credentialFailure(missingKey(options), "none");
-  return authenticateSession(choice, options);
+  return authenticateSession(choice, options, operation);
 }
 
 async function authenticateSession(
   choice: "google" | "key",
   options: CommandOptions,
+  operation: AuthorizationOperation,
 ): Promise<Session> {
   const source = choice === "google" ? "google_oauth" : "recovery_input";
   try {
     if (choice === "google") {
       const credential = await authorizeGoogle({
         machineOutput: Boolean(options.json || options.jsonl),
+        operation,
       });
       return resumeSession(credential, source, options);
     }
@@ -277,6 +288,7 @@ export async function requestWithRecovery<T>(
   session: Session,
   options: CommandOptions,
   request: (session: Session) => Promise<T>,
+  operation: AuthorizationOperation = "check",
 ): Promise<{ value: T; session: Session }> {
   try {
     return { value: await request(session), session };
@@ -286,7 +298,7 @@ export async function requestWithRecovery<T>(
     const choice = await chooseRecovery(credentialSourceLabel(session.source));
     if (choice === "exit") throw original;
 
-    const recovered = await authenticateSession(choice, options);
+    const recovered = await authenticateSession(choice, options, operation);
     try {
       return { value: await request(recovered), session: recovered };
     } catch (replacementError) {
@@ -299,15 +311,25 @@ export async function requestWithRecovery<T>(
 export async function quotaFailure(error: unknown, client: NetRiskScanClient) {
   const failure = commandFailure(error);
   if (!(error instanceof NetRiskScanApiError) || !isMonthlyQuotaError(error.code)) return failure;
+  if (
+    error.plan &&
+    error.quota?.limit !== undefined &&
+    error.quota.used !== undefined &&
+    error.quota.remaining !== undefined &&
+    error.quotaResetAt &&
+    error.upgradeUrl
+  )
+    return failure;
   try {
-    const { data } = await client.getUsage();
-    failure.info.plan = data.plan;
+    const { data, meta } = await client.getUsage();
+    failure.info.plan ??= data.plan;
     failure.info.quota = {
       limit: error.quota?.limit ?? data.units.limit,
       used: error.quota?.used ?? data.units.used,
       remaining: error.quota?.remaining ?? data.units.remaining,
     };
-    failure.info.resetAt = error.quotaResetAt ?? data.period.end;
+    failure.info.resetAt ??= data.period.end;
+    failure.info.upgradeUrl = error.upgradeUrl ?? meta.upgradeUrl ?? failure.info.upgradeUrl;
   } catch {
     // The risk key may lack usage:read. Keep the original refusal and its headers.
   }

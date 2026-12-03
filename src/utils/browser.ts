@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 
 export const WEB_PAGES = {
+  register: "https://www.netriskscan.com/developer/register",
   keys: "https://www.netriskscan.com/developer/keys",
   plans: "https://www.netriskscan.com/pricing.html",
   billing: "https://www.netriskscan.com/developer/billing",

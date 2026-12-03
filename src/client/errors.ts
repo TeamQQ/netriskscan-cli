@@ -22,6 +22,7 @@ export const KNOWN_ERROR_CODES = [
   "feature_not_available",
   "rate_limit_exceeded",
   "quota_exceeded",
+  "quota_exhausted",
   "monthly_quota_exceeded",
   "anonymous_daily_limit_reached",
   "temporarily_unavailable",
@@ -36,7 +37,9 @@ export type KnownErrorCode = (typeof KNOWN_ERROR_CODES)[number];
 export const ANONYMOUS_DAILY_LIMIT_CODE = "anonymous_daily_limit_reached";
 
 export function isMonthlyQuotaError(code?: string): boolean {
-  return code === "quota_exceeded" || code === "monthly_quota_exceeded";
+  return (
+    code === "quota_exceeded" || code === "monthly_quota_exceeded" || code === "quota_exhausted"
+  );
 }
 
 const RECOVERABLE_AUTH_ERROR_CODES = new Set<string>([
@@ -122,6 +125,8 @@ export interface NetRiskScanApiErrorOptions {
   anonymousUsage?: AnonymousLimitInfo;
   quota?: QuotaInfo;
   quotaResetAt?: string;
+  plan?: string;
+  upgradeUrl?: string;
 }
 
 /** Thrown when the Developer API responds with a non-2xx status. */
@@ -135,6 +140,8 @@ export class NetRiskScanApiError extends NetRiskScanError {
   readonly anonymousUsage?: AnonymousLimitInfo;
   readonly quota?: QuotaInfo;
   readonly quotaResetAt?: string;
+  readonly plan?: string;
+  readonly upgradeUrl?: string;
 
   constructor(message: string, options: NetRiskScanApiErrorOptions) {
     super(message);
@@ -147,6 +154,8 @@ export class NetRiskScanApiError extends NetRiskScanError {
     this.anonymousUsage = options.anonymousUsage;
     this.quota = options.quota;
     this.quotaResetAt = options.quotaResetAt;
+    this.plan = options.plan;
+    this.upgradeUrl = options.upgradeUrl;
   }
 }
 

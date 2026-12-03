@@ -19,6 +19,7 @@ export class CliError extends Error {
     readonly exitCode: ExitCodeValue,
     readonly url?: string,
     readonly http?: { status: number; requestId?: string },
+    readonly details?: { freeMonthlyQuota?: number; upgradeUrl?: string },
   ) {
     super(message);
   }
@@ -34,6 +35,7 @@ interface ErrorInfo {
   plan?: string;
   resetAt?: string;
   upgradeUrl?: string;
+  freeMonthlyQuota?: number;
   url?: string;
   action?: string;
   source?: CredentialSource;
@@ -123,11 +125,12 @@ export function commandFailure(cause: unknown): CommandFailure {
             ? cause.quota
             : undefined,
         resetAt: cause.quotaResetAt,
+        plan: cause.plan,
         upgradeUrl:
           isMonthlyQuotaError(cause.code) ||
           cause.code === "subscription_required" ||
           cause.code === "plan_not_allowed"
-            ? WEB_PAGES.plans
+            ? (cause.upgradeUrl ?? WEB_PAGES.plans)
             : undefined,
         action: authenticationAction(cause.apiKeyExpired ? "api_key_expired" : cause.code),
       },
@@ -149,7 +152,13 @@ export function commandFailure(cause: unknown): CommandFailure {
     return {
       cause,
       exitCode: cause.exitCode,
-      info: { code: cause.code, message: cause.message, url: cause.url, ...cause.http },
+      info: {
+        code: cause.code,
+        message: cause.message,
+        url: cause.url,
+        ...cause.http,
+        ...cause.details,
+      },
     };
   }
   return {
@@ -201,7 +210,7 @@ export function reportFailure(
   } else if (options.json) {
     printJson({ error: info });
   } else if (isMonthlyQuotaError(info.code)) {
-    const lines = ["", chalk.yellow("Monthly API quota exceeded.")];
+    const lines = ["", chalk.yellow("NetRiskScan Monthly Quota Reached")];
     if (info.status !== undefined) lines.push(row("Status", String(info.status)));
     lines.push(row("Code", info.code));
     if (info.source) lines.push(row("Source", credentialSourceLabel(info.source)));
@@ -214,7 +223,9 @@ export function reportFailure(
       lines.push(row("Remaining", formatNumber(info.quota.remaining)));
     const reset = formatUtcTimestamp(info.resetAt);
     if (reset) lines.push(row("Resets", reset));
-    lines.push("", "For more quota, run npx netriskscan-cli upgrade", info.upgradeUrl ?? "", "");
+    lines.push("", "Upgrade your plan to continue using NetRiskScan.");
+    if (info.upgradeUrl) lines.push(row("Upgrade", info.upgradeUrl));
+    lines.push("");
     process.stderr.write(lines.join("\n"));
   } else if (cause instanceof NetRiskScanApiError) {
     printApiError(cause, { ...options, source: info.source });
@@ -234,6 +245,11 @@ export function reportFailure(
     if (info.requestId) process.stderr.write(`${row("Request ID", info.requestId)}\n`);
     if (info.action) process.stderr.write(`${info.action}\n`);
     if (info.url) process.stderr.write(`${info.url}\n`);
+    if (info.freeMonthlyQuota !== undefined)
+      process.stderr.write(
+        `Free developer allowance: ${formatNumber(info.freeMonthlyQuota)} requests/month.\n`,
+      );
+    if (info.upgradeUrl) process.stderr.write(`${row("Upgrade", info.upgradeUrl)}\n`);
   }
 }
 

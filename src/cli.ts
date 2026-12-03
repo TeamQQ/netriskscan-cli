@@ -40,12 +40,15 @@ Examples:
   $ netriskscan auth login --force
   $ netriskscan config set api-key --stdin
   $ netriskscan config get api-key
+  $ netriskscan config get api-key --show
+  $ netriskscan config unset api-key
   $ netriskscan upgrade
 
 Developer API credentials are selected in this order: --api-key,
 NETRISKSCAN_API_KEY, then the local credential. In a desktop terminal, a missing
 or rejected saved key opens the authentication menu. Choose Google sign-in,
-enter an existing key, or exit. A verified key is saved and the query resumes.
+enter an existing key, or exit. Google can return a portable API key or
+temporary access for an existing account key. The query resumes after verification.
 Replace a rejected argument or environment key at its reported source.
 Use --no-login to disable automatic sign-in and recovery.
 

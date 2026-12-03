@@ -41,7 +41,7 @@ Notes:
 }
 
 async function runUsage(options: UsageOptions): Promise<void> {
-  const initialSession = await requireSession(options);
+  const initialSession = await requireSession(options, true, "usage");
   const spinner = options.json
     ? undefined
     : ora({
@@ -53,18 +53,23 @@ async function runUsage(options: UsageOptions): Promise<void> {
   const {
     value: { data, meta },
     session,
-  } = await requestWithRecovery(initialSession, options, async ({ client }) => {
-    spinner?.start();
-    try {
-      return await client.getUsage();
-    } finally {
-      spinner?.stop();
-    }
-  });
+  } = await requestWithRecovery(
+    initialSession,
+    options,
+    async ({ client }) => {
+      spinner?.start();
+      try {
+        return await client.getUsage();
+      } finally {
+        spinner?.stop();
+      }
+    },
+    "usage",
+  );
   if (options.json) {
     printJson(data);
   } else {
-    renderUsageResult(data);
+    renderUsageResult(data, meta.upgradeUrl);
     if (options.verbose) renderVerboseMeta(meta);
   }
   if (isOfficialApi(options)) {

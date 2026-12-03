@@ -254,7 +254,7 @@ export function renderVerboseMeta(meta: ResponseMeta): void {
   process.stdout.write(`${lines.join("\n")}\n`);
 }
 
-export function renderUsageResult(data: UsageResponse): void {
+export function renderUsageResult(data: UsageResponse, upgradeUrl: string = WEB_PAGES.plans): void {
   const lines: string[] = [];
   lines.push(chalk.bold("NetRiskScan Usage"));
   lines.push("");
@@ -273,7 +273,7 @@ export function renderUsageResult(data: UsageResponse): void {
   lines.push(chalk.bold("Monthly quota period"));
   lines.push(row("Started", formatUtcTimestamp(data.period.start) ?? data.period.start));
   lines.push(row("Resets", formatUtcTimestamp(data.period.end) ?? data.period.end));
-  lines.push(row("Upgrade plans", WEB_PAGES.plans));
+  lines.push(row("Upgrade plans", upgradeUrl));
 
   process.stdout.write(`${lines.join("\n")}\n`);
 }

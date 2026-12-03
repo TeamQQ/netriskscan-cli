@@ -1,8 +1,13 @@
 name: Release
 
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
+    inputs:
+      production_verified:
+        description: Production Google sign-in and existing-key recovery have passed for this revision
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: write
@@ -12,6 +17,7 @@ permissions:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main' && inputs.production_verified
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

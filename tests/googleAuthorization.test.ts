@@ -8,6 +8,7 @@ import { authorizeGoogle } from "../src/commands/googleAuthorization.js";
 import { registerAuthCommand } from "../src/commands/auth.js";
 import { registerCheckCommand } from "../src/commands/check.js";
 import { registerBatchCommand } from "../src/commands/batch.js";
+import { registerUsageCommand } from "../src/commands/usage.js";
 import { chooseRecovery, promptForKey } from "../src/commands/credentialInput.js";
 import { LOOPBACK_AUTHORIZATION_PAGE, openAuthorizationBrowser } from "../src/utils/browser.js";
 import {
@@ -107,8 +108,12 @@ interface FixtureOptions {
   expire?: boolean;
   loseFirstExchangeResponse?: boolean;
   existing?: boolean;
+  encryptedExisting?: boolean;
   temporaryAccess?: boolean;
-  exchangeError?: "scope_not_allowed" | "no_active_api_key" | "account_not_active";
+  exchangeError?:
+    "scope_not_allowed" | "no_active_api_key" | "account_not_active" | "key_limit_reached";
+  longEmail?: boolean;
+  usageAvailable?: boolean;
   storeUnavailable?: boolean;
   firstRiskError?: string;
   riskStatus?: number;
@@ -119,6 +124,12 @@ interface FixtureOptions {
 }
 
 const accessToken = `nrs_cli_${"t".repeat(120)}`;
+const usage = {
+  plan: "free",
+  period: { start: "2026-12-01T00:00:00Z", end: "2027-01-01T00:00:00Z" },
+  units: { used: 180, limit: 5000, remaining: 4820 },
+  rateLimit: { requestsPerMinute: 30 },
+};
 
 function api(options: FixtureOptions = {}) {
   const calls: string[] = [];
@@ -134,6 +145,7 @@ function api(options: FixtureOptions = {}) {
     const route = new URL(input).pathname;
     calls.push(route);
     if (route === "/v1/usage") {
+      if (options.usageAvailable) return mockResponse(200, usage);
       return options.rejectReplacement
         ? mockResponse(401, { error: { code: "invalid_api_key", requestId: "req_replacement" } })
         : mockResponse(403, { error: { code: "scope_not_allowed" } });
@@ -149,7 +161,18 @@ function api(options: FixtureOptions = {}) {
           {
             error: { code: options.firstRiskError, message: "Access refused." },
           },
-          options.riskKeyExpired ? { "X-NetRiskScan-Key-Expired": "true" } : undefined,
+          options.riskKeyExpired
+            ? { "X-NetRiskScan-Key-Expired": "true" }
+            : options.firstRiskError === "quota_exhausted"
+              ? {
+                  "X-Developer-Plan": "free",
+                  "X-Quota-Limit": "5000",
+                  "X-Quota-Used": "5000",
+                  "X-Quota-Remaining": "0",
+                  "X-Quota-Reset": "1893456000",
+                  "X-Upgrade-Url": "https://www.netriskscan.com/pricing.html?source=cli",
+                }
+              : undefined,
         );
       }
       return mockResponse(200, risk);
@@ -229,12 +252,12 @@ function api(options: FixtureOptions = {}) {
         },
         Buffer.from(key),
       ).toString("base64");
-      issued++;
+      if (!options.encryptedExisting) issued++;
       if (options.loseFirstExchangeResponse)
         throw new Error("Simulated network disconnect after issuance");
       return mockResponse(200, {
-        status: "issued",
-        accountEmail: "fixture@example.com",
+        status: options.encryptedExisting ? "existing" : "issued",
+        accountEmail: options.longEmail ? `${"a".repeat(240)}@example.com` : "fixture@example.com",
         keyId,
         encryptedApiKey: ciphertext,
         encryption: "RSA-OAEP-256",
@@ -242,7 +265,7 @@ function api(options: FixtureOptions = {}) {
       });
     }
     expect(route.endsWith("/acknowledge")).toBe(true);
-    expect(savedKey).toBe(options.temporaryAccess ? null : key);
+    if (!options.temporaryAccess) expect(savedKey).toBe(key);
     return new Response(null, { status: 204 });
   });
   const launcher = vi.mocked(openAuthorizationBrowser);
@@ -300,6 +323,7 @@ async function runCommand(...args: string[]) {
   registerCheckCommand(program);
   registerBatchCommand(program);
   registerAuthCommand(program);
+  registerUsageCommand(program);
   await program.parseAsync(args, { from: "user" });
   return { stdout, stderr, exit: process.exitCode ?? 0 };
 }
@@ -378,13 +402,14 @@ describe("Google authorization and the original risk command", () => {
     expect(first.stderr).toContain("Account: fixture@example.com");
     expect(first.stderr).toContain("Resuming previous request");
     expect(first.stderr).not.toMatch(/confirmation code|Authorize installation/i);
-    expect(first.stderr).toContain(`API Key: ${key}`);
+    expect(first.stderr).not.toContain(key);
+    expect(first.stderr).toContain("config get api-key --show");
     expect(openAuthorizationBrowser).toHaveBeenCalledTimes(1);
     expect(vi.mocked(openAuthorizationBrowser).mock.calls[0]?.[0]).toMatch(
       /^https:\/\/www\.netriskscan\.com\/developer\/cli\/loopback#/,
     );
     expect(service.calls[0]).toBe(path);
-    expect(service.operation).toBeUndefined();
+    expect(service.operation).toBe("check");
     expect(service.calls.at(-2)).toMatch(/\/acknowledge$/);
     expect(service.calls.at(-1)).toBe("/v1/ip-risk/8.8.8.8");
     expect(service.exchangeBodies).toHaveLength(1);
@@ -442,6 +467,76 @@ describe("Google authorization and the original risk command", () => {
     expect(service.issued).toBe(0);
     expect(credentials.save).not.toHaveBeenCalled();
     expect((await service.browserResult)?.status).toBe(200);
+  });
+
+  it("validates and saves an encrypted existing key before replaying a rejected lookup", async () => {
+    savedKey = "stale_local_key";
+    const service = api({
+      encryptedExisting: true,
+      firstRiskError: "invalid_api_key",
+      usageAvailable: true,
+    });
+    const result = await run();
+    expect(result.exit).toBe(0);
+    expect(service.operation).toBe("check");
+    expect(service.issued).toBe(0);
+    expect(credentials.save).toHaveBeenCalledWith(key, "google_oauth");
+    expect(service.riskHeaders).toEqual(["Bearer stale_local_key", `Bearer ${key}`]);
+    expect(result.stderr).toContain("Key source: Existing API key");
+    expect(result.stderr).toContain("Remaining quota: 4,820");
+    expect(result.stderr + result.stdout).not.toContain(key);
+  });
+
+  it("resumes on a second machine using the server's temporary access for an existing account key", async () => {
+    const service = api({ temporaryAccess: true });
+    const result = await run();
+    expect(result.exit).toBe(0);
+    expect(service.operation).toBe("check");
+    expect(service.riskHeaders).toEqual([`Bearer ${accessToken}`]);
+    expect(service.issued).toBe(0);
+    expect(credentials.save).not.toHaveBeenCalled();
+    expect(temporaryAccess.save).toHaveBeenCalledOnce();
+    expect(result.stderr + result.stdout).not.toContain(accessToken);
+  });
+
+  it("resumes a stale-key lookup using verified temporary access without overwriting the key", async () => {
+    savedKey = "stale_local_key";
+    const service = api({ temporaryAccess: true, firstRiskError: "api_key_revoked" });
+    expect((await run()).exit).toBe(0);
+    expect(service.riskHeaders).toEqual(["Bearer stale_local_key", `Bearer ${accessToken}`]);
+    expect(credentials.save).not.toHaveBeenCalled();
+    expect(temporaryAccess.save).toHaveBeenCalledOnce();
+    expect(openAuthorizationBrowser).toHaveBeenCalledOnce();
+  });
+
+  it("fits the encrypted delivery journal within Windows Credential Manager's size limit", async () => {
+    api({ longEmail: true });
+    const result = await run();
+    expect(result.exit).toBe(0);
+    const writes = vi.mocked(authorizationStorage.save).mock.calls;
+    expect(writes).toHaveLength(2);
+    // persist() clears the byte arrays after every write. The lengths remain inspectable.
+    expect(writes.every(([bytes]) => bytes.byteLength <= 2560)).toBe(true);
+  });
+
+  it("requests an existing key eligible for usage during quota sign-in", async () => {
+    const service = api({ temporaryAccess: true, usageAvailable: true });
+    const result = await runCommand("quota", "--json");
+    expect(result.exit).toBe(0);
+    expect(service.operation).toBe("usage");
+    expect(JSON.parse(result.stdout)).toEqual(usage);
+    expect(result.stderr).not.toContain(accessToken);
+    expect(service.riskHeaders).toEqual([]);
+  });
+
+  it("reports a key limit as authentication with a management and upgrade link", async () => {
+    api({ exchangeError: "key_limit_reached" });
+    const result = await run("--json");
+    expect(result.exit).toBe(3);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      error: { code: "key_limit_reached", url: expect.any(String), upgradeUrl: expect.any(String) },
+    });
+    expect(credentials.save).not.toHaveBeenCalled();
   });
 
   it("opens the key-management path if the matching existing credential was lost", async () => {
@@ -545,6 +640,24 @@ describe("Google authorization and the original risk command", () => {
       expect(openAuthorizationBrowser).not.toHaveBeenCalled();
     },
   );
+
+  it("reports quota exhaustion from the response headers and never retries it", async () => {
+    savedKey = key;
+    const service = api({ firstRiskError: "quota_exhausted", riskStatus: 429 });
+    const result = await run("--json");
+    expect(result.exit).toBe(5);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      error: {
+        code: "quota_exhausted",
+        plan: "free",
+        quota: { limit: 5000, used: 5000, remaining: 0 },
+        resetAt: "2030-01-01T00:00:00.000Z",
+        upgradeUrl: "https://www.netriskscan.com/pricing.html?source=cli",
+      },
+    });
+    expect(service.calls).toEqual(["/v1/ip-risk/8.8.8.8"]);
+    expect(openAuthorizationBrowser).not.toHaveBeenCalled();
+  });
 
   it("resumes all original batch inputs in order using one authorization and JSONL", async () => {
     const directory = await mkdtemp(join(tmpdir(), "netriskscan-batch-"));

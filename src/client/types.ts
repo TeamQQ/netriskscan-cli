@@ -262,6 +262,7 @@ export interface ResponseMeta {
   requestId: string;
   rateLimit: RateLimitInfo;
   quota: QuotaInfo;
+  upgradeUrl?: string;
 }
 
 export interface ApiResult<T> {

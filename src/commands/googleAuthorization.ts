@@ -12,9 +12,11 @@ import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
 import { DEFAULT_BASE_URL, NetRiskScanClient } from "../client/NetRiskScanClient.js";
 import { isRejectedCredential, NetRiskScanApiError } from "../client/errors.js";
+import { redactApiKey } from "../client/headers.js";
+import type { UsageResponse } from "../client/types.js";
 import { CliError } from "../output/errors.js";
+import { formatNumber } from "../output/format.js";
 import {
-  isInteractive,
   LOOPBACK_AUTHORIZATION_PAGE,
   openAuthorizationBrowser,
   WEB_PAGES,
@@ -61,6 +63,14 @@ function invalidResponse(): CliError {
   return authError(
     "invalid_auth_response",
     "NetRiskScan returned an invalid authorization response.",
+  );
+}
+
+function existingKeyNotDelivered(): CliError {
+  return authError(
+    "installation_already_authorized",
+    "NetRiskScan returned an API key ID only. To use a permanent key from another machine, run `netriskscan config set api-key`. For Google query access, run `netriskscan auth login --temporary`.",
+    WEB_PAGES.keys,
   );
 }
 
@@ -207,10 +217,17 @@ async function post(
       (value): value is string => typeof value === "string" && /^req_[0-9a-f]{16,32}$/i.test(value),
     );
     const refusal = (error: CliError) =>
-      new CliError(error.code, error.message, error.exitCode, error.url, {
-        status: response.status,
-        requestId,
-      });
+      new CliError(
+        error.code,
+        error.message,
+        error.exitCode,
+        error.url,
+        {
+          status: response.status,
+          requestId,
+        },
+        error.details,
+      );
     if (path === AUTHORIZATION_PATH && (status === 404 || status === 405 || status === 501))
       throw refusal(
         authError(
@@ -226,15 +243,19 @@ async function post(
           "NetRiskScan rejected the authorization proof. Start a new authorization.",
         ),
       );
-    if (code === "installation_already_authorized" || code === "key_limit_reached") {
+    if (code === "key_limit_reached") {
       throw refusal(
-        authError(
+        new CliError(
           code,
-          "This account already has an API key or has reached its key limit. Use a valid key with `netriskscan config set api-key` or NETRISKSCAN_API_KEY.",
+          "No usable API key is available. Your account has reached its API key limit.",
+          ExitCode.AuthError,
           WEB_PAGES.keys,
+          undefined,
+          { upgradeUrl: WEB_PAGES.plans },
         ),
       );
     }
+    if (code === "installation_already_authorized") throw refusal(existingKeyNotDelivered());
     if (
       code === "already_delivered" ||
       code === "key_unavailable" ||
@@ -333,7 +354,7 @@ function decryptKey(data: JsonObject, privateKey: ReturnType<typeof createPrivat
 async function beginAuthorization(
   installationId: string,
   signal: AbortSignal,
-  operation?: AuthorizationOperation,
+  { operation, machineOutput }: AuthorizeGoogleOptions,
 ) {
   const transaction = await newTransaction(installationId);
   signal.throwIfAborted();
@@ -358,9 +379,9 @@ async function beginAuthorization(
     );
     const url = validatedBrowserUrl(data, transaction);
     const deadline = checkedExpiry(data.expiresAt, transaction.deadline);
-    process.stderr.write("Opening Google sign-in in your browser...\n");
+    if (!machineOutput) process.stderr.write("Opening Google sign-in in your browser...\n");
     if (await openAuthorizationBrowser(url).catch(() => false)) {
-      process.stderr.write("Waiting for authentication...\n");
+      if (!machineOutput) process.stderr.write("Waiting for authentication...\n");
     } else {
       process.stderr.write(
         `Could not open a browser automatically. Open this authorization URL in a browser on this computer:\n${url}\nWaiting for authentication...\n`,
@@ -409,14 +430,18 @@ export function isUsageScopeRefusal(error: unknown): boolean {
   );
 }
 
-export async function verifyDeveloperCredential(key: string, signal?: AbortSignal): Promise<void> {
+export async function verifyDeveloperCredential(
+  key: string,
+  signal?: AbortSignal,
+  operation?: AuthorizationOperation,
+): Promise<UsageResponse | undefined> {
   const client = new NetRiskScanClient({ apiKey: key, maxRetries: 0 });
   signal?.throwIfAborted();
   try {
-    await client.getUsage({ signal });
+    return (await client.getUsage({ signal })).data;
   } catch (error) {
     // The API authenticates the bearer before evaluating usage:read.
-    if (!isUsageScopeRefusal(error)) throw error;
+    if (operation === "usage" || !isUsageScopeRefusal(error)) throw error;
   }
 }
 
@@ -436,11 +461,7 @@ export async function authorizeGoogle(
           return undefined;
         });
     if (!pending) {
-      const started = await beginAuthorization(
-        installationId,
-        controller.signal,
-        options.operation,
-      );
+      const started = await beginAuthorization(installationId, controller.signal, options);
       pending = started.pending;
       callback = started.callback;
       await persist(pending).catch((error: unknown) => {
@@ -457,13 +478,16 @@ export async function authorizeGoogle(
       (await post(`${path}/exchange`, proof, pending.deadline, controller.signal));
     const email = data.accountEmail;
     if (
-      typeof email !== "string" ||
-      email.length > 254 ||
-      !/^[^\s\p{C}@]+@[^\s\p{C}@]+$/u.test(email)
+      !(pending.delivery && email === undefined) &&
+      (typeof email !== "string" ||
+        email.length > 254 ||
+        !/^[^\s\p{C}@]+@[^\s\p{C}@]+$/u.test(email))
     )
       throw invalidResponse();
     pending.deadline = checkedExpiry(data.expiresAt, pending.deadline);
     let credential: GoogleCredential;
+    let usage: UsageResponse | undefined;
+    let savedPermanent = false;
     if (data.status === "access_token") {
       const { keyId, accessToken } = data;
       if (
@@ -480,43 +504,38 @@ export async function authorizeGoogle(
         keyId,
         expiresAt: checkedExpiry(data.accessTokenExpiresAt, Infinity),
       };
-      await verifyDeveloperCredential(accessToken, controller.signal);
+      usage = await verifyDeveloperCredential(accessToken, controller.signal, options.operation);
       try {
         await temporaryAccess.save(credential);
       } catch (error) {
         if (options.requireStoredAccess || !(error instanceof CredentialStoreUnavailable))
           throw error;
       }
-    } else if (data.status === "existing") {
+    } else if (
+      data.status === "existing" &&
+      data.encryptedApiKey === null &&
+      data.encryption === null
+    ) {
       const saved = await credentials.read();
       const keyId = data.keyId;
-      if (
-        typeof keyId !== "string" ||
-        !/^[a-f0-9]{8}$/.test(keyId) ||
-        data.encryptedApiKey !== null ||
-        data.encryption !== null
-      )
-        throw invalidResponse();
-      if (!saved?.key.startsWith(`nrs_live_${keyId}_`)) {
-        throw authError(
-          "installation_already_authorized",
-          "Your account already has an API key. Configure a copy using `netriskscan config set api-key` or NETRISKSCAN_API_KEY. Existing keys cannot be downloaded again.",
-          WEB_PAGES.keys,
-        );
-      }
+      if (typeof keyId !== "string" || !/^[a-f0-9]{8}$/.test(keyId)) throw invalidResponse();
+      if (!saved?.key.startsWith(`nrs_live_${keyId}_`)) throw existingKeyNotDelivered();
       credential = saved.key;
-      await verifyDeveloperCredential(credential, controller.signal);
+      usage = await verifyDeveloperCredential(credential, controller.signal, options.operation);
     } else {
-      if (data.status !== "issued") throw invalidResponse();
+      if (data.status !== "issued" && data.status !== "existing") throw invalidResponse();
       credential = decryptKey(data, importPrivateKey(pending.privateKey));
       if (!pending.delivery) {
         // If the OS key write fails, resume from the ciphertext already delivered to this CLI.
-        pending.delivery = data;
+        // Keep the journal under the Windows Credential Manager limit, including for long emails.
+        const { status, keyId, encryptedApiKey, encryption, expiresAt } = data;
+        pending.delivery = { status, keyId, encryptedApiKey, encryption, expiresAt };
         await persist(pending);
       }
-      await verifyDeveloperCredential(credential, controller.signal);
+      usage = await verifyDeveloperCredential(credential, controller.signal, options.operation);
       controller.signal.throwIfAborted();
       await credentials.save(credential, "google_oauth");
+      savedPermanent = true;
     }
     const temporary = typeof credential !== "string";
     callback?.finish(true, temporary);
@@ -525,28 +544,32 @@ export async function authorizeGoogle(
       await post(`${path}/acknowledge`, proof, acknowledgementDeadline, controller.signal);
       await authorizationStorage.remove();
     } catch {
-      process.stderr.write("The authorization transaction will expire automatically.\n");
+      if (!options.machineOutput)
+        process.stderr.write("The authorization transaction will expire automatically.\n");
     }
     controller.signal.throwIfAborted();
-    const issuedNewKey = data.status === "issued";
-    const lines = [
-      "",
-      "✓ Google authentication successful",
-      "✓ Developer account ready",
-      issuedNewKey ? "✓ New API key created" : "✓ Existing API key verified",
-      temporary ? "✓ Temporary Developer API access granted" : "✓ API key saved successfully",
-      "",
-      `Account: ${email}`,
-    ];
-    if (
-      issuedNewKey &&
-      typeof credential === "string" &&
-      !options.machineOutput &&
-      isInteractive()
-    ) {
-      lines.push("", `API Key: ${credential}`);
+    if (!options.machineOutput) {
+      const lines = ["", "Authentication successful.", ""];
+      if (email) lines.push(`Account: ${email}`);
+      if (usage) lines.push(`Plan: ${usage.plan}`);
+      if (typeof credential === "string") {
+        const source = data.status === "issued" ? "Newly created API key" : "Existing API key";
+        lines.push(`API key: ${redactApiKey(credential)}`, `Key source: ${source}`);
+      } else {
+        lines.push("Key source: Temporary access backed by an existing API key");
+      }
+      if (usage) {
+        lines.push(
+          `Monthly quota: ${formatNumber(usage.units.limit)}`,
+          `Remaining quota: ${formatNumber(usage.units.remaining)}`,
+        );
+      }
+      if (typeof credential === "string") {
+        if (savedPermanent) lines.push("", "API key saved successfully.");
+        lines.push("To copy your local key, run `netriskscan config get api-key --show`.");
+      }
+      process.stderr.write(`${lines.join("\n")}\n`);
     }
-    process.stderr.write(`${lines.join("\n")}\n`);
     return credential;
   } catch (error) {
     if (controller.signal.aborted)

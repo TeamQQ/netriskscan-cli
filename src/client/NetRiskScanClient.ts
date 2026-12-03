@@ -24,6 +24,17 @@ function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === "AbortError";
 }
 
+function upgradeUrlHeader(headers: Headers): string | undefined {
+  const value = headers.get("x-upgrade-url");
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && !url.username && !url.password) return url.href;
+  } catch {
+    // Older or custom API endpoints may omit the URL or return an invalid header.
+  }
+}
+
 function quotaResetAt(headers: Headers, seconds?: number): string | undefined {
   const quotaReset = headers.get("x-quota-reset");
   if (quotaReset && /^\d+$/.test(quotaReset)) {
@@ -143,11 +154,22 @@ export class NetRiskScanClient {
 
         const rateLimit = parseRateLimit(res.headers);
         const quota = parseQuota(res.headers);
+        const candidate = upgradeUrlHeader(res.headers);
+        const upgradeUrl =
+          candidate && this.redact(candidate) === candidate ? candidate : undefined;
         const responseRequestId = this.redact(res.headers.get("x-request-id") ?? requestId);
 
         if (res.ok) {
           const data = (await res.json()) as T;
-          return { data, meta: { requestId: responseRequestId, rateLimit, quota } };
+          return {
+            data,
+            meta: {
+              requestId: responseRequestId,
+              rateLimit,
+              quota,
+              ...(upgradeUrl && { upgradeUrl }),
+            },
+          };
         }
 
         const body = await safeJson(res);
@@ -155,6 +177,7 @@ export class NetRiskScanClient {
         const delay = retryAfterHeader?.trim() ? Number(retryAfterHeader) : NaN;
         const retryAfter = Number.isFinite(delay) && delay >= 0 ? delay : undefined;
         const code = body?.error?.code ?? "unknown_error";
+        const plan = res.headers.get("x-developer-plan");
 
         if (isRetryableFailure(res.status, code) && attempt < this.maxRetries) {
           attempt += 1;
@@ -165,7 +188,9 @@ export class NetRiskScanClient {
         throw new NetRiskScanApiError(this.redact(body?.error?.message ?? res.statusText), {
           status: res.status,
           code: this.redact(code),
-          apiKeyExpired: res.status === 403 && code === "api_key_disabled" &&
+          apiKeyExpired:
+            res.status === 403 &&
+            code === "api_key_disabled" &&
             res.headers.get("x-netriskscan-key-expired") === "true",
           requestId: this.redact(body?.error?.requestId ?? responseRequestId),
           retryAfter,
@@ -174,6 +199,8 @@ export class NetRiskScanClient {
           quotaResetAt: isMonthlyQuotaError(code)
             ? quotaResetAt(res.headers, retryAfter)
             : undefined,
+          plan: plan && /^[a-z0-9_-]{1,40}$/i.test(plan) ? this.redact(plan) : undefined,
+          upgradeUrl,
         });
       } catch (err) {
         if (err instanceof NetRiskScanApiError) {

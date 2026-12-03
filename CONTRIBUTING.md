@@ -60,5 +60,12 @@ node dist/cli.js check 1.1.1.1
 3. Run `npm run lint && npm run typecheck && npm test && npm run build` locally.
 4. Open a PR describing the change and why it's needed.
 
+## Release
+
+CI runs on pushes to `main`. Run the Release workflow on `main` after verifying
+production Google sign-in and existing-key recovery for the revision being
+released. The workflow runs lint, type checks, tests, and the build before
+semantic-release publishes to npm.
+
 By contributing, you agree your contributions are licensed under the project's
 [MIT License](LICENSE).

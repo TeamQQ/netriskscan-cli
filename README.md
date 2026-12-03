@@ -153,10 +153,10 @@ npx netriskscan-cli config set api-key                   # hidden terminal input
 npx netriskscan-cli config set api-key YOUR_API_KEY      # argument for this command
 secret-manager read netriskscan | npx netriskscan-cli config set api-key --stdin
 npx netriskscan-cli config get api-key                   # masked
-npx netriskscan-cli config get api-key --reveal          # prints the full secret
+npx netriskscan-cli config get api-key --show            # prints the full secret
 npx netriskscan-cli auth status --json                   # verify the selected key
 npx netriskscan-cli quota --no-login
-npx netriskscan-cli config delete api-key
+npx netriskscan-cli config unset api-key
 ```
 
 Local storage survives terminal and machine restarts. The CLI prefers Windows
@@ -175,35 +175,35 @@ unknown because those records stored only the key. New local records include
 the origin. If you downgrade to 2.4.0 after saving with 2.4.1, supply the key
 through `NETRISKSCAN_API_KEY` or reconfigure it with the older CLI.
 `auth save` still validates a key provided through the environment or `--stdin`
-before saving. `auth show` and `auth key` use the same masked display and
-`--reveal` flag as `config get`. `auth logout` performs the same local cleanup. Local deletion leaves the server credential usable on other
-machines. Use the [Developer Console](https://www.netriskscan.com/developer/keys)
-for server-side revocation.
+before saving. `config get --reveal` remains an alias for `--show`, and `auth show`
+and `auth key` still support `--reveal`. `config delete` remains an alias for
+`config unset`. Both `config unset api-key` and `auth logout` clear this machine's
+credentials. Manage server-side revocation in the [Developer Console](https://www.netriskscan.com/developer/keys).
 
 ## Google OAuth sign-in
 
 Run `npx netriskscan-cli check 8.8.8.8` in a desktop terminal with no configured
 credential and select Google sign-in from the menu. The CLI opens a browser and
-uses a loopback callback on `127.0.0.1`. For an eligible account with no active
-key, the server can create or recognize the Developer account and deliver a new
-key. The CLI verifies and saves the key, shows it once on stderr in human mode,
-then resumes the original query. JSON and JSONL mode
-keep machine-readable output on stdout and omit the plaintext key.
+uses a loopback callback on `127.0.0.1`. For an eligible new developer, the
+server can deliver the account's first API key. The CLI verifies and saves a
+delivered key before continuing, shows it masked in human output, and provides
+`config get api-key --show` for explicitly retrieving it. The CLI shows plan and
+quota when the key has `usage:read`. JSON and JSONL keep results on stdout.
 
 Use `auth login` to start this flow explicitly. With a configured credential,
-it verifies the selected key. Run `npx netriskscan-cli auth login --force` to start
-a fresh Google sign-in even if a credential is configured. A verified replacement
-updates this CLI's local credential. Other devices keep their current keys.
-When the account already has an active key, use a
-copy of that key. The server cannot recover the plaintext of an existing key.
-Without a copy, `auth login --temporary` can request short-lived query access
-for an existing account with an eligible key. A saved permanent key takes
-priority over cached temporary access.
+it verifies the selected key and can recover a rejected local key in a desktop
+terminal. `auth login --force` explicitly starts a fresh Google sign-in. The
+current Developer API gives existing accounts short-lived access backed by an
+eligible key. `auth login --temporary` remains available for compatibility.
+A saved permanent key takes priority over cached temporary access.
 
 The callback has a ten-minute deadline. If automatic browser launch fails on
 a desktop, open the printed link in a browser on the same machine. Ctrl+C
 cancels the authorization. CI, SSH, headless Linux, redirected output, and
-`batch -` without a key fail with an authentication error. `--no-login`
+`batch -` without a key fail with exit code `3`. Create an account through
+[Developer registration](https://www.netriskscan.com/developer/register), then inject
+its API key through `NETRISKSCAN_API_KEY` or pass `--api-key`. Free developer
+accounts include 5,000 requests per month. `--no-login`
 also disables automatic sign-in and saved-key recovery in an interactive terminal.
 
 ### Recover an invalid saved key
@@ -211,7 +211,9 @@ also disables automatic sign-in and saved-key recovery in an interactive termina
 If the API reports that a saved key is invalid, revoked, or expired, an eligible
 desktop terminal offers Google sign-in, hidden entry of an existing key, or exit.
 The previous local key stays available until a replacement passes server
-verification. The CLI resumes the original request once. Batch recovery retries
+verification. If Google returns temporary access, the CLI uses it for the
+current request and keeps the permanent key record. The CLI resumes the
+original request once. Batch recovery retries
 only rejected and unattempted items. If the replacement is rejected, the CLI
 reports the service error and Request ID.
 
@@ -222,6 +224,16 @@ JSON and JSONL omit the menu. With no key in an eligible desktop terminal, they
 can still open Google sign-in while keeping stdout machine-readable. Errors
 include the credential source when available. To repair a rejected local key before running an unattended query,
 sign in from a desktop terminal or supply an active key through your secret manager.
+
+### Multi-device usage
+
+Sign in on a second machine to request short-lived access for the same developer
+account. For permanent access, run `config get api-key --show` on the first
+machine and use `config set api-key` with hidden input on the second, or distribute
+the key through your secret manager. The Developer API enforces the same monthly
+quota across all keys, access tokens, and machines on that account. If no eligible
+key is available, follow the Developer Console link to review keys, scopes,
+and any rotation actions. Rotation can interrupt devices that still use the old key.
 
 ## CLI and TypeScript integration
 
@@ -525,7 +537,7 @@ npx netriskscan-cli quota
 
 Both commands call `GET /v1/usage` with a key that has `usage:read`. They show the
 current plan, monthly limit, used and remaining units, percentage used, period
-start and reset time, and requests per minute. View subscription status and batch
+start and reset time, requests per minute, and the plan upgrade URL. View subscription status and batch
 entitlement in the [Developer Console](https://www.netriskscan.com/developer/billing).
 
 Human lookup output warns at 80% and 95% using the lookup's quota headers. The CLI
@@ -885,8 +897,7 @@ See [examples/](examples/) for runnable scripts.
 
 ## Security
 
-- First-time Google authorization displays a newly issued key on the interactive terminal once.
-  Use `config get api-key --reveal` to retrieve it later. Error output and browser URLs omit the key.
+- Google authorization displays masked keys. Use `config get api-key --show` when you need to copy the full key.
 - There is no telemetry: **the CLI does not collect usage analytics or telemetry** of any
   kind, in any version.
 - Debug output redacts key material from API errors. The CLI never logs the full authorization header.
@@ -918,8 +929,7 @@ Endpoints called by the CLI:
 
 The CLI sends `transactionId`, `installationId`, `state`, `redirectUri`,
 `codeChallenge` (S256), and `publicKey` (base64 DER SPKI) in the start request.
-Automatic sign-in and `auth login` omit `operation` to request a permanent key.
-`auth login --temporary` sends `operation: "check"`.
+Lookups and `auth login` send `operation: "check"`. `quota` uses `operation: "usage"`.
 The server returns `flow: "loopback"`, `transactionId`, `expiresAt`, and the
 `https://www.netriskscan.com/developer/cli/loopback` browser URL
 with `#transactionId=<id>&state=<state>`. The registered redirect URI uses an
@@ -933,13 +943,14 @@ account and redirects to the registered URI with `state` and a one-time `code`
 The server verifies the PKCE proof, expiry, and code use. Temporary authorization
 returns `access_token` with `accessToken` and `accessTokenExpiresAt`. The token
 inherits the selected key's scopes and the account's quota. If the account has
-no eligible key, the CLI reports the authorization error. For requests without
-`operation`, the server can issue a portable API key when the account
-has no active key. An `issued` response contains
+a key history but no eligible active key, the CLI reports the authorization
+error. The server can issue the first portable key for a new developer. An `issued` response contains
 `accountEmail`, `keyId`, `encryptedApiKey` (base64), `encryption: "RSA-OAEP-256"`,
-and `expiresAt`. An `existing` response identifies an active account key and carries
-no ciphertext. The code is redeemable once. After saving or finding the matching
-key and verifying it against the API, the CLI acknowledges delivery.
+and `expiresAt`. A legacy `existing` response with just a Key ID requires a matching
+local key. The CLI can also validate and save an `existing` response that uses the
+same encrypted delivery fields. The published API does not currently send that
+response or expose CLI key rotation. The CLI verifies the delivered credential
+before saving it and acknowledging delivery. The authorization code is redeemable once.
 
 The [OpenAPI contract](https://www.netriskscan.com/assets/paid-api-v1.yaml) also
 documents the server-side batch endpoint. Key creation, rotation, and revocation

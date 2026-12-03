@@ -121,7 +121,13 @@ it("fails without contacting the network when --no-login finds no key", async ()
   vi.mocked(credentials.read).mockResolvedValue(null);
   const result = await run("check", "8.8.8.8", "--no-login", "--json");
   expect(result.exit).toBe(3);
-  expect(JSON.parse(result.stdout)).toMatchObject({ error: { code: "api_key_required" } });
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    error: {
+      code: "api_key_required",
+      url: "https://www.netriskscan.com/developer/register",
+      freeMonthlyQuota: 5000,
+    },
+  });
   expect(fetch).not.toHaveBeenCalled();
   expect(authorizeGoogle).not.toHaveBeenCalled();
 });
@@ -135,8 +141,11 @@ it("stores explicitly configured keys offline and requires --reveal for plaintex
   expect(JSON.parse((await run("config", "get", "api-key", "--reveal", "--json")).stdout).key).toBe(
     local,
   );
+  expect(JSON.parse((await run("config", "get", "api-key", "--show", "--json")).stdout).key).toBe(
+    local,
+  );
   expect((await run("auth", "key")).stdout).not.toContain(local);
-  expect((await run("config", "delete", "api-key", "--json")).exit).toBe(0);
+  expect((await run("config", "unset", "api-key", "--json")).exit).toBe(0);
   expect(credentials.remove).toHaveBeenCalledOnce();
   expect(fetch).not.toHaveBeenCalled();
 });

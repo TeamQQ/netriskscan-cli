@@ -1,3 +1,13 @@
+## 2.5.0 (unreleased)
+
+- Google sign-in requests access for the interrupted command. A new developer
+  can receive a first API key. Existing accounts can resume on short-lived
+  access backed by a key on the same account and share its monthly quota.
+- Validate and save encrypted credentials before restoring the request. Show
+  masked keys and support `config get api-key --show` and `config unset api-key`.
+- Use service plan, reset, and upgrade metadata on monthly quota errors and
+  include developer registration in missing-key errors.
+
 ## [2.4.2](https://github.com/TeamQQ/netriskscan-cli/compare/v2.4.1...v2.4.2) (2026-12-03)
 
 

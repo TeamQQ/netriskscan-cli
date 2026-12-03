@@ -38,7 +38,7 @@ import {
 interface AuthOptions extends CommandOptions {
   stdin?: boolean;
   reveal?: boolean;
-  temporary?: boolean;
+  show?: boolean;
   force?: boolean;
 }
 
@@ -51,13 +51,19 @@ export function registerAuthCommand(program: Command): void {
     .option("--force", "Sign in again and update only the local credential after verification")
     .option("--api-key <key>", "Use an existing Developer API key for this command")
     .option("--no-login", "Disable browser sign-in")
-    .option("--temporary", "Request temporary query access for a Google account with an active key")
+    .option("--temporary", "Compatibility flag for Google sign-in with existing account access")
     .option("--json", "Output machine-readable status or errors")
     .action((options: AuthOptions) =>
       runCommand(options, async () => {
         if (!options.force) {
           const resolution = await resolveApiKey(options);
-          if (resolution.selected) return showStatus(options, resolution);
+          if (resolution.selected) {
+            try {
+              return await showStatus(options, resolution, true);
+            } catch (error) {
+              if (!isRejectedCredential(error)) throw error;
+            }
+          }
         }
         if (!mayAuthorize(options)) {
           if (!options.force) throw missingKey(options);
@@ -68,22 +74,28 @@ export function registerAuthCommand(program: Command): void {
             WEB_PAGES.keys,
           );
         }
-        if (options.force) {
+        if (options.force && !options.json) {
           process.stderr.write(
-            "Google sign-in updates this CLI's local credential after verification. Keys on other devices remain active.\n",
+            "Google sign-in can save a verified API key or grant temporary access on this machine.\n",
           );
         }
         try {
-          await authorizeGoogle({
+          const credential = await authorizeGoogle({
             machineOutput: Boolean(options.json),
-            operation: options.temporary ? "check" : undefined,
+            operation: "check",
             requireStoredAccess: true,
             fresh: options.force,
           });
+          if (options.json) {
+            printJson({
+              configured: true,
+              source: "google_oauth",
+              credentialType: typeof credential === "string" ? "api_key" : "temporary_access",
+            });
+          }
         } catch (error) {
           throw credentialFailure(error, "google_oauth", true);
         }
-        if (options.json) printJson({ configured: true, source: "google_oauth" });
       }),
     );
 
@@ -145,7 +157,8 @@ export function registerConfigCommand(program: Command): void {
   config
     .command("get <setting>")
     .description("Read the local api-key in masked form")
-    .option("--reveal", "Display the full local API key")
+    .option("--show", "Display the full local API key")
+    .option("--reveal", "Display the full local API key (alias for --show)")
     .option("--json", "Output machine-readable JSON")
     .action((setting: string, options: AuthOptions) =>
       runCommand(options, async () => {
@@ -155,7 +168,8 @@ export function registerConfigCommand(program: Command): void {
     );
 
   config
-    .command("delete <setting>")
+    .command("unset <setting>")
+    .alias("delete")
     .description("Remove the local api-key")
     .option("--json", "Output machine-readable JSON")
     .action((setting: string, options: AuthOptions) =>
@@ -235,7 +249,7 @@ async function showKey(options: AuthOptions): Promise<void> {
       WEB_PAGES.keys,
     );
   }
-  const key = options.reveal ? saved.key : redactApiKey(saved.key);
+  const key = options.show || options.reveal ? saved.key : redactApiKey(saved.key);
   if (options.json) printJson({ key, storage: saved.storage });
   else process.stdout.write(`${key}\n`);
 }
@@ -243,6 +257,7 @@ async function showKey(options: AuthOptions): Promise<void> {
 async function showStatus(
   options: AuthOptions,
   { selected, localConfigStatus, canRecover }: Awaited<ReturnType<typeof resolveApiKey>>,
+  recoverRejected = false,
 ): Promise<void> {
   let status = "not_configured";
   let usage: UsageResponse | undefined;
@@ -257,6 +272,7 @@ async function showStatus(
       accountStatus = "active";
       status = "active";
     } catch (error) {
+      if (recoverRejected && canRecover && isRejectedCredential(error)) throw error;
       failure = credentialFailure(error, selected.source).failure;
       if (isUsageScopeRefusal(error)) {
         // The API authenticates the key before checking usage:read.
