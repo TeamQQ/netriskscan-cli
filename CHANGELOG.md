@@ -1,3 +1,10 @@
+## [2.4.2](https://github.com/TeamQQ/netriskscan-cli/compare/v2.4.1...v2.4.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **auth:** show the authentication menu on first use ([bc0bb60](https://github.com/TeamQQ/netriskscan-cli/commit/bc0bb601b5b1b27b1d5c74b0eebe6337e680af92))
+
 ### First-time authentication
 
 - Use the same desktop authentication menu for missing and rejected local credentials.
