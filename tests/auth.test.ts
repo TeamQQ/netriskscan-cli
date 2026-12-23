@@ -28,7 +28,7 @@ const testKey = "nrs_live_sample_key_for_unit_tests";
 const usage = {
   plan: "free",
   period: { start: "2026-12-01T00:00:00Z", end: "2027-01-01T00:00:00Z" },
-  units: { used: 4750, limit: 5000, remaining: 250 },
+  units: { used: 475, limit: 500, remaining: 25 },
   rateLimit: { requestsPerMinute: 60 },
 };
 
@@ -121,7 +121,7 @@ describe("credential commands", () => {
       storage: "saved",
       source: "os_credential_store",
       plan: "free",
-      quota: { limit: 5000, used: 4750, remaining: 250 },
+      quota: { limit: 500, used: 475, remaining: 25 },
     });
     expect((await run("auth", "key")).output).not.toContain(testKey);
     expect(status.output).not.toContain(testKey);

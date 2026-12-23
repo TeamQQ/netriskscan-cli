@@ -127,7 +127,7 @@ const accessToken = `nrs_cli_${"t".repeat(120)}`;
 const usage = {
   plan: "free",
   period: { start: "2026-12-01T00:00:00Z", end: "2027-01-01T00:00:00Z" },
-  units: { used: 180, limit: 5000, remaining: 4820 },
+  units: { used: 180, limit: 500, remaining: 320 },
   rateLimit: { requestsPerMinute: 30 },
 };
 
@@ -166,8 +166,8 @@ function api(options: FixtureOptions = {}) {
             : options.firstRiskError === "quota_exhausted"
               ? {
                   "X-Developer-Plan": "free",
-                  "X-Quota-Limit": "5000",
-                  "X-Quota-Used": "5000",
+                  "X-Quota-Limit": "500",
+                  "X-Quota-Used": "500",
                   "X-Quota-Remaining": "0",
                   "X-Quota-Reset": "1893456000",
                   "X-Upgrade-Url": "https://www.netriskscan.com/pricing.html?source=cli",
@@ -483,7 +483,8 @@ describe("Google authorization and the original risk command", () => {
     expect(credentials.save).toHaveBeenCalledWith(key, "google_oauth");
     expect(service.riskHeaders).toEqual(["Bearer stale_local_key", `Bearer ${key}`]);
     expect(result.stderr).toContain("Key source: Existing API key");
-    expect(result.stderr).toContain("Remaining quota: 4,820");
+    expect(result.stderr).toContain("Monthly quota: 500");
+    expect(result.stderr).toContain("Remaining quota: 320");
     expect(result.stderr + result.stdout).not.toContain(key);
   });
 
@@ -650,7 +651,7 @@ describe("Google authorization and the original risk command", () => {
       error: {
         code: "quota_exhausted",
         plan: "free",
-        quota: { limit: 5000, used: 5000, remaining: 0 },
+        quota: { limit: 500, used: 500, remaining: 0 },
         resetAt: "2030-01-01T00:00:00.000Z",
         upgradeUrl: "https://www.netriskscan.com/pricing.html?source=cli",
       },

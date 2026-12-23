@@ -125,11 +125,21 @@ it("fails without contacting the network when --no-login finds no key", async ()
     error: {
       code: "api_key_required",
       url: "https://www.netriskscan.com/developer/register",
-      freeMonthlyQuota: 5000,
+      freeMonthlyQuota: 500,
     },
   });
   expect(fetch).not.toHaveBeenCalled();
   expect(authorizeGoogle).not.toHaveBeenCalled();
+});
+
+it("shows the Free allowance only for the official API in interactive errors", async () => {
+  vi.mocked(credentials.read).mockResolvedValue(null);
+  const official = await run("check", "8.8.8.8", "--no-login");
+  expect(official.stderr).toContain("Free developer allowance: 500 requests/month.");
+  vi.stubEnv("NETRISKSCAN_BASE_URL", "https://example.invalid");
+  const custom = await run("check", "8.8.8.8", "--no-login");
+  expect(custom.stderr).not.toContain("Free developer allowance");
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("stores explicitly configured keys offline and requires --reveal for plaintext output", async () => {

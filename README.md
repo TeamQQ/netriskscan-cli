@@ -203,8 +203,9 @@ cancels the authorization. CI, SSH, headless Linux, redirected output, and
 `batch -` without a key fail with exit code `3`. Create an account through
 [Developer registration](https://www.netriskscan.com/developer/register), then inject
 its API key through `NETRISKSCAN_API_KEY` or pass `--api-key`. Free developer
-accounts include 5,000 requests per month. `--no-login`
-also disables automatic sign-in and saved-key recovery in an interactive terminal.
+accounts include 500 queries per month, shared across the API, CLI, SDK and MCP.
+`--no-login` also disables automatic sign-in and saved-key recovery in an
+interactive terminal.
 
 ### Recover an invalid saved key
 
@@ -771,7 +772,8 @@ These codes are stable and part of the CLI's public contract.
 
 ## API errors
 
-With `--json` the CLI emits an error object on stdout:
+With `--json` the CLI emits an error object on stdout. This example shows a Free
+account that has used its monthly allowance.
 
 ```json
 {
@@ -780,7 +782,7 @@ With `--json` the CLI emits an error object on stdout:
     "message": "API quota exceeded.",
     "status": 429,
     "requestId": "req_8f3ab21c9d",
-    "quota": { "used": 5000, "limit": 5000, "remaining": 0 },
+    "quota": { "used": 500, "limit": 500, "remaining": 0 },
     "resetAt": "2027-01-01T00:00:00Z",
     "upgradeUrl": "https://www.netriskscan.com/pricing.html"
   }

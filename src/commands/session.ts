@@ -193,7 +193,7 @@ export function missingKey(options: CommandOptions): CliError {
     ExitCode.AuthError,
     official ? WEB_PAGES.register : undefined,
     undefined,
-    official ? { freeMonthlyQuota: 5000 } : undefined,
+    official ? { freeMonthlyQuota: 500 } : undefined,
   );
 }
 
